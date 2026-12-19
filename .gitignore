@@ -19,6 +19,7 @@ dist/
 
 # Local environment and secrets
 .env
+data/
 .env.*
 !.env.example
 *.pem

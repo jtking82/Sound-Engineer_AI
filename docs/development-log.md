@@ -73,3 +73,45 @@ The displayed values are relative raw FFT levels. They are not calibrated dB SPL
 5. Add visualization.
 6. Later integrate the UMIK-1 measurement microphone and investigate calibration.
 7. Begin read-only X32 OSC communication after the audio-analysis foundation is established.
+
+## Milestone — Service order display (Planning Center)
+
+**Status:** Built and tested with made-up data; waiting for a live check on the booth computer
+**Design:** `docs/superpowers/specs/2026-12-19-service-order-display-design.md`
+**Plan:** `docs/superpowers/plans/2026-12-19-service-order-display.md`
+
+### What was built
+
+- `planning_center/`: a read-only Planning Center Services client.
+  - It picks today's plan, or the next upcoming one, for a service type chosen by name.
+  - It reads the plan's items. Headers become section names, trailing colons are trimmed, and songs get their keys, including key changes.
+  - It reads Services LIVE's current item.
+  - It saves the last good plan to a git-ignored `data/` folder.
+- `dashboard/`: a FastAPI server, started with `python -m dashboard`.
+  - A background sync re-reads the plan every 5 minutes.
+  - It polls LIVE every 2 seconds from 2 hours before the first service time until 1 hour after the last.
+  - It holds the shared current position, so every screen agrees.
+  - Demo mode (`--demo`) shows a made-up plan.
+- The dashboard page:
+  - A dark, three-row window (previous, current, next), with the current item shown as a bright "spotlight" row.
+  - Free scrolling, returning to the current item 3 seconds after the last touch.
+  - A plain-language status line, and Previous / Next buttons that are greyed out while following LIVE.
+
+### Testing
+
+- 93 automated tests (pytest) cover:
+  - parsing, plan selection, the LIVE window, the client (with mocked HTTP) and the cache
+  - current-item rules, offline handling, the API endpoints
+  - a privacy guard that fails if credentials, emails, `.env` or the saved plan could be committed
+- The page was checked in a headless browser at iPad, desktop and phone sizes:
+  - the three-row window keeps its height
+  - long titles are truncated
+  - the current row stays centered
+  - the list returns to the current item after 3 seconds, and not before
+
+### Limitations and next steps
+
+1. Run on the booth computer with a real Personal Access Token. Confirm that the plan, sections and keys match Planning Center.
+2. Outside a service, step through Services LIVE on a plan and confirm the dashboard follows. Also confirm what LIVE returns when nobody is running it.
+3. Items are read as one page of up to 100, which is far more than a normal plan has.
+4. The live frequency spectrum, with blue / green / yellow / red level colors, is a separate, later piece.

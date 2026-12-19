@@ -1,0 +1,55 @@
+{
+  "data": {
+    "type": "Live",
+    "id": "7001",
+    "attributes": {},
+    "relationships": {
+      "current_item_time": {
+        "data": {
+          "type": "ItemTime",
+          "id": "2007"
+        }
+      },
+      "next_item_time": {
+        "data": {
+          "type": "ItemTime",
+          "id": "2008"
+        }
+      }
+    }
+  },
+  "included": [
+    {
+      "type": "ItemTime",
+      "id": "2007",
+      "attributes": {
+        "exclude": false,
+        "length": 0
+      },
+      "relationships": {
+        "item": {
+          "data": {
+            "type": "Item",
+            "id": "1011"
+          }
+        }
+      }
+    },
+    {
+      "type": "ItemTime",
+      "id": "2008",
+      "attributes": {
+        "exclude": false,
+        "length": 0
+      },
+      "relationships": {
+        "item": {
+          "data": {
+            "type": "Item",
+            "id": "1012"
+          }
+        }
+      }
+    }
+  ]
+}

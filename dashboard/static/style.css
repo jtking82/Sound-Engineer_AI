@@ -1,0 +1,246 @@
+/* Booth dashboard: dark, calm, readable at a glance in a dim room.
+   The one bright thing on screen is the current item, lit like a spotlight. */
+
+:root {
+  --bg: #151a21;
+  --surface: #1c232c;
+  --line: #2a3340;
+  --text: #e6ebf1;
+  --muted: #8d99a9;
+  --spot: #dce4ed;
+  --spot-text: #0e1318;
+  --spot-muted: #4a5563;
+  --live: #3dbe6b;
+  --offline: #e2a23b;
+  --error: #ef5b5b;
+
+  --row-h: 76px;
+  --current-h: 112px;
+  --radius: 14px;
+  --ease: 220ms cubic-bezier(0.2, 0, 0, 1);
+
+  color-scheme: dark;
+  font-family: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, Ubuntu,
+    "Helvetica Neue", Arial, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  display: flex;
+  justify-content: center;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+}
+
+.panel {
+  width: 100%;
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* --- plan header --------------------------------------------------------- */
+
+.plan h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+
+.plan-meta {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.4;
+  min-height: 1.4em;
+}
+
+/* --- the three-row window ----------------------------------------------- */
+
+.window {
+  position: relative;
+  height: calc(var(--row-h) * 2 + var(--current-h));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  outline: none;
+}
+.window::-webkit-scrollbar { display: none; }
+.window:focus-visible { box-shadow: 0 0 0 3px rgba(220, 228, 237, 0.35); }
+
+.spacer { height: var(--row-h); }
+
+.row {
+  height: var(--row-h);
+  padding: 0 22px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-content: center;
+  column-gap: 16px;
+  row-gap: 2px;
+  transition: opacity var(--ease), color var(--ease), background-color var(--ease);
+}
+
+.row .section {
+  grid-column: 1;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.row .title {
+  grid-column: 1;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.row .section,
+.row .title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row .side {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.key {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.key span { color: var(--muted); font-weight: 500; margin-right: 4px; }
+
+.next-tag {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.row.past { opacity: 0.45; }
+
+.row.current {
+  position: relative;
+  isolation: isolate;
+  height: var(--current-h);
+  padding: 0 28px;
+  color: var(--spot-text);
+}
+/* The spotlight, inset from the window edge so it reads as lit, not as a stripe. */
+.row.current::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  z-index: -1;
+  background: var(--spot);
+  border-radius: calc(var(--radius) - 4px);
+}
+.row.current .section { color: var(--spot-muted); font-size: 15px; font-weight: 500; }
+.row.current .title { font-size: 32px; font-weight: 700; letter-spacing: -0.015em; }
+.row.current .key {
+  font-size: 18px;
+  border-color: rgba(14, 19, 24, 0.25);
+  padding: 7px 14px;
+}
+.row.current .key span { color: var(--spot-muted); }
+
+.empty {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: var(--muted);
+  font-size: 17px;
+  text-align: center;
+}
+
+/* --- status and buttons ------------------------------------------------- */
+
+.controls {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.status {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+  color: var(--text);
+}
+
+.dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+.status[data-level="live"] .dot { background: var(--live); box-shadow: 0 0 0 4px rgba(61, 190, 107, 0.18); }
+.status[data-level="offline"] .dot { background: var(--offline); }
+.status[data-level="error"] .dot { background: var(--error); }
+
+.buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+button {
+  min-height: 56px;
+  font: inherit;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--ease), opacity var(--ease);
+}
+button:active:not(:disabled) { background: var(--line); }
+button:focus-visible { outline: 3px solid var(--spot); outline-offset: 2px; }
+button:disabled { opacity: 0.35; cursor: default; }
+
+/* --- smaller screens ---------------------------------------------------- */
+
+@media (max-width: 480px) {
+  :root { --row-h: 64px; --current-h: 96px; }
+  .row { padding: 0 16px; }
+  .row.current { padding: 0 20px; }
+  .row .title { font-size: 17px; }
+  .row.current .title { font-size: 24px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --ease: 0ms linear; }
+}
