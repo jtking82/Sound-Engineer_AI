@@ -1,0 +1,348 @@
+"""The Mixer page's backend, against the simulated console."""
+
+import time
+
+import pytest
+
+from app.engine import Engine
+from app.settings import Settings
+from audio.sources import SyntheticSource
+from mixer import x32_channels as xc
+from mixer.x32_meters import MeterFeed, INPUTS
+from mixer.x32_simulator import X32Simulator
+from mixer.x32_values import db_to_fader, eq_gain_to_db, fader_to_db
+
+
+def wait_for(condition, timeout=15.0, step=0.05):
+    end = time.time() + timeout
+    while time.time() < end:
+        if condition():
+            return True
+        time.sleep(step)
+    return False
+
+
+class Rig:
+    def __init__(self, routing=(0, 1, 2, 3), clock=None, **settings):
+        self.sim = X32Simulator(routing=routing).start()
+        kwargs = {"clock": clock} if clock else {}
+        self.engine = Engine(
+            Settings(x32_host=self.sim.host, mode="monitor", **settings),
+            SyntheticSource("balanced"), x32_port=self.sim.port, simulated=True, **kwargs,
+        )
+        self.engine.start()
+        self.bank = self.engine.channels
+        assert wait_for(lambda: self.engine.snapshot()["console"]["online"])
+        assert wait_for(lambda: self.bank.overview()[8]["name"] == "Kick")  # first full read done
+
+    def writes(self, prefix=""):
+        return [w for w in self.sim.received if w[0].startswith(prefix)]
+
+    def close(self):
+        self.engine.stop()
+        self.sim.stop()
+
+
+@pytest.fixture
+def make_rig():
+    rigs = []
+
+    def factory(*a, **kw):
+        rig = Rig(*a, **kw)
+        rigs.append(rig)
+        return rig
+
+    yield factory
+    for r in rigs:
+        r.close()
+
+
+# --------------------------------------------------------------------- reading
+
+
+def test_overview_lists_all_32_channels_with_names_and_levels(make_rig):
+    rig = make_rig()
+    channels = rig.bank.overview()
+    assert [c["n"] for c in channels] == list(range(1, 33))
+    kick = channels[8]
+    assert kick["name"] == "Kick" and kick["muted"] is False
+    assert kick["fader_db"] == pytest.approx(fader_to_db(0.6), abs=0.05)  # every third channel starts lower
+    assert channels[0]["fader_db"] == pytest.approx(0.0, abs=0.05)
+    assert channels[25]["name"] == ""  # unused channels have no name; the page shows "Ch 26"
+
+
+def test_changes_made_on_the_board_or_another_ipad_appear(make_rig):
+    rig = make_rig()
+    time.sleep(0.3)
+    rig.sim.set_local("/ch/09/mix/fader", db_to_fader(-12.0))
+    rig.sim.set_local("/ch/09/mix/on", 0)
+    rig.sim.set_local("/ch/09/config/name", "Kick In")
+    assert wait_for(lambda: rig.bank.overview()[8]["name"] == "Kick In")
+    kick = rig.bank.overview()[8]
+    assert kick["fader_db"] == pytest.approx(-12.0, abs=0.1) and kick["muted"] is True
+
+
+def test_detail_reads_eq_compressor_and_preamp(make_rig):
+    rig = make_rig()
+    rig.bank.ensure_detail(1)
+    assert wait_for(lambda: rig.bank.detail(1)["eq"]["bands"][1]["f"] is not None
+                    and rig.bank.detail(1)["preamp"]["gain_db"] is not None)
+    d = rig.bank.detail(1)
+    assert d["eq"]["on"] is True and len(d["eq"]["bands"]) == 4
+    assert d["eq"]["bands"][1]["f"] == pytest.approx(400, abs=1)
+    assert d["eq"]["bands"][1]["type_name"] == "Parametric"
+    assert d["dyn"]["on"] is True and d["dyn"]["thr"] == -30.0 and d["dyn"]["ratio"] == 4.0
+    assert d["preamp"] == {"available": True, "unlocked": False, "label": "local input 1", "index": 0,
+                           "gain_db": 20.0, "reason": ""}
+
+
+# --------------------------------------------------------------------- writing
+
+
+def test_fader_and_mute_write_the_right_values(make_rig):
+    rig = make_rig()
+    assert rig.bank.set_param("channel", 9, "fader", -6.0) == (True, "")
+    assert wait_for(lambda: rig.writes("/ch/09/mix/fader"))
+    assert fader_to_db(rig.writes("/ch/09/mix/fader")[-1][1][0]) == pytest.approx(-6.0, abs=0.05)
+    assert rig.bank.set_param("channel", 9, "mute", True)[0]
+    assert wait_for(lambda: rig.sim.state["/ch/09/mix/on"] == 0)
+    assert any("Muted channel 9 (Kick)" in e["text"] for e in rig.engine.snapshot()["events"])
+    rig.bank.set_param("channel", 9, "mute", False)
+    assert wait_for(lambda: rig.sim.state["/ch/09/mix/on"] == 1)
+
+
+def test_channel_faders_can_never_be_pushed_past_the_ceiling(make_rig):
+    rig = make_rig()
+    rig.bank.set_param("channel", 1, "fader", 10.0)
+    assert wait_for(lambda: rig.writes("/ch/01/mix/fader"))
+    assert fader_to_db(rig.writes("/ch/01/mix/fader")[-1][1][0]) == pytest.approx(5.0, abs=0.05)
+
+
+def test_eq_and_compressor_controls(make_rig):
+    rig = make_rig()
+    checks = [
+        ("eq2_g", -4.5, "/ch/01/eq/2/g", lambda v: eq_gain_to_db(v) == pytest.approx(-4.5)),
+        ("eq3_f", 3000, "/ch/01/eq/3/f", lambda v: 20 * 1000 ** v == pytest.approx(3000, rel=1e-3)),
+        ("dyn_thr", -24, "/ch/01/dyn/thr", lambda v: v == pytest.approx(0.6)),
+        ("dyn_ratio", 7, "/ch/01/dyn/ratio", lambda v: v == 7 and isinstance(v, int)),
+        ("dyn_on", False, "/ch/01/dyn/on", lambda v: v == 0),
+        ("eq_on", False, "/ch/01/eq/on", lambda v: v == 0),
+    ]
+    for param, value, address, ok in checks:
+        assert rig.bank.set_param("channel", 1, param, value) == (True, ""), param
+        assert wait_for(lambda: rig.writes(address)), param
+        assert ok(rig.writes(address)[-1][1][0]), param
+
+
+def test_bad_requests_write_nothing(make_rig):
+    rig = make_rig()
+    bad = [("channel", 0, "fader", 0), ("channel", 33, "fader", 0), ("channel", True, "fader", 0),
+           ("channel", "5", "fader", 0), ("channel", 5, "phantom", 1), ("channel", 5, "eq1_g", 99),
+           ("channel", 5, "dyn_ratio", 50), ("main", None, "eq1_g", 0), ("main", None, "pan", 0),
+           ("nonsense", 1, "fader", 0), ("channel", 5, "fader", "loud")]
+    for target, n, param, value in bad:
+        ok, message = rig.bank.set_param(target, n, param, value)
+        assert not ok and message, (target, n, param, value)
+    time.sleep(0.3)
+    assert rig.sim.received == []
+
+
+def test_hands_off_blocks_every_channel_write_including_gain(make_rig):
+    rig = make_rig()
+    rig.engine.set_hands_off(True)
+    assert not rig.bank.set_param("channel", 1, "fader", 0)[0]
+    assert not rig.bank.set_param("main", None, "mute", True)[0]
+    assert not rig.bank.set_rta_source("ch:1")[0]
+    assert not rig.bank.unlock_gain(True)[0]
+    time.sleep(0.3)
+    assert rig.sim.received == []
+
+
+def test_nothing_is_written_when_the_console_cannot_be_reached():
+    engine = Engine(Settings(x32_host="127.0.0.1"), SyntheticSource("balanced"), x32_port=9, simulated=True)
+    engine.start()
+    try:
+        ok, message = engine.channels.set_param("channel", 1, "fader", 0)
+        assert not ok and "reach" in message.lower()
+        assert not engine.channels.nudge_gain(1, 1)[0]
+    finally:
+        engine.stop()
+
+
+def test_moving_the_main_fader_here_pauses_automatic_changes(make_rig):
+    rig = make_rig()
+    assert rig.bank.set_param("main", None, "fader", -3.0)[0]
+    plan = rig.engine.guard.plan("/main/st/eq/2/g", "eq", 0.0, -1.0,
+                                 __import__("ai.safety", fromlist=["Origin"]).Origin.AUTO,
+                                 rig.engine._clock())
+    assert not plan.allowed and "by hand" in plan.reason
+    # ...but moving a channel fader is ordinary mixing and does not
+    assert rig.bank.set_param("channel", 1, "fader", -3.0)[0]
+
+
+# --------------------------------------------------------------------- preamp gain
+
+
+def test_gain_is_locked_until_unlocked(make_rig):
+    rig = make_rig()
+    ok, message = rig.bank.nudge_gain(5, 1.0)
+    assert not ok and "locked" in message.lower()
+    assert rig.writes("/headamp") == []
+
+
+def test_gain_goes_to_the_right_preamp_and_is_confirmed(make_rig):
+    rig = make_rig()
+    assert rig.bank.unlock_gain(True)[0]
+    assert rig.bank.nudge_gain(5, 1.0) == (True, "")
+    assert wait_for(lambda: rig.writes("/headamp"))
+    (address, (value,)), = rig.writes("/headamp")
+    assert address == "/headamp/004/gain"  # channel 5 on a local input = preamp 4
+    assert xc.float_to_lin(value, -12, 60) == pytest.approx(21.0)
+    assert any("Raised the preamp gain for channel 5 (Acoustic) by 1 dB (now +21 dB, local input 5)" in e["text"]
+               for e in rig.engine.snapshot()["events"])
+
+
+def test_gain_follows_a_stage_box_on_aes50(make_rig):
+    rig = make_rig(routing=(4, 5, 6, 7))  # AES50 port A for all four blocks
+    rig.bank.unlock_gain(True)
+    assert rig.bank.nudge_gain(5, -2.0)[0]
+    assert wait_for(lambda: rig.writes("/headamp"))
+    assert rig.writes("/headamp")[0][0] == "/headamp/036/gain"  # A5 = 32 + 4
+    assert rig.bank.preamp_info(5)["label"] == "AES50 port A input 5"
+
+
+def test_gain_is_refused_for_card_or_user_routing(make_rig):
+    rig = make_rig(routing=(16, 1, 2, 3))
+    rig.bank.unlock_gain(True)
+    ok, message = rig.bank.nudge_gain(1, 1.0)
+    assert not ok and "preamp" in message
+    assert rig.bank.preamp_info(1)["available"] is False
+    assert "card" in rig.bank.preamp_info(1)["reason"]
+    assert rig.writes("/headamp") == []
+    assert rig.bank.nudge_gain(9, 1.0)[0]  # channels on other blocks still work
+
+
+def test_gain_steps_are_small_and_bounded(make_rig):
+    rig = make_rig()
+    rig.bank.unlock_gain(True)
+    for bad in (0.1, 4.0, -5.0, 0.0, float("nan")):
+        assert not rig.bank.nudge_gain(5, bad)[0]
+    assert rig.writes("/headamp") == []
+    for _ in range(4):  # 4 x 3 dB = 12 dB, the most it may move from where it started
+        assert rig.bank.nudge_gain(5, 3.0)[0]
+    ok, message = rig.bank.nudge_gain(5, 3.0)
+    assert not ok and "Limit reached" in message
+    final = xc.float_to_lin(rig.writes("/headamp")[-1][1][0], -12, 60)
+    assert final == pytest.approx(32.0)  # started at +20
+    # and the same limit holds downwards from the start
+    rig.bank.nudge_gain(5, -3.0)
+    for _ in range(8):
+        rig.bank.nudge_gain(5, -3.0)
+    assert xc.float_to_lin(rig.writes("/headamp")[-1][1][0], -12, 60) == pytest.approx(8.0)
+
+
+def test_gain_relocks_after_the_timeout_and_on_request():
+    now = [1000.0]
+    rig = Rig(clock=lambda: now[0])
+    try:
+        rig.bank.unlock_gain(True)
+        assert rig.bank.gain_unlocked(now[0])
+        now[0] += 299
+        assert rig.bank.gain_unlocked(now[0])
+        now[0] += 2
+        assert not rig.bank.gain_unlocked(now[0])
+        assert "locked" in rig.bank.nudge_gain(5, 1.0)[1].lower()
+        rig.bank.unlock_gain(True)
+        rig.bank.unlock_gain(False)
+        assert not rig.bank.gain_unlocked(now[0])
+    finally:
+        rig.close()
+
+
+def test_phantom_power_is_never_written_to(make_rig):
+    rig = make_rig()
+    rig.bank.unlock_gain(True)
+    for n in (1, 9, 32):
+        rig.bank.nudge_gain(n, 1.0)
+        rig.bank.set_param("channel", n, "phantom", 1)
+    time.sleep(0.3)
+    assert not any("phantom" in a for a, _ in rig.sim.received)
+
+
+# --------------------------------------------------------------------- meters and spectrum
+
+
+def test_live_meters_and_spectrum_arrive_in_the_right_units(make_rig):
+    rig = make_rig()
+    assert wait_for(lambda: rig.bank.live()["rta"] is not None and rig.bank.live()["inputs"][8] is not None)
+    live = rig.bank.live()
+    assert live["receiving"]
+    assert len(live["inputs"]) == 32 and len(live["rta"]) == 100
+    assert -60 < live["inputs"][0] < 0  # a named channel has a believable level in dBFS
+    assert live["inputs"][25] == -90.0  # an unused channel is silent
+    assert live["main"][0] is not None and live["stream"] is not None
+    assert all(-128 <= v <= 0 for v in live["rta"])
+
+
+def test_raising_preamp_gain_raises_the_input_meter(make_rig):
+    rig = make_rig()
+    rig.bank.unlock_gain(True)
+    assert wait_for(lambda: rig.bank.live()["inputs"][4] is not None)
+
+    def averaged():
+        samples = []
+        for _ in range(12):
+            samples.append(rig.bank.live()["inputs"][4])
+            time.sleep(0.1)
+        return sum(samples) / len(samples)
+
+    before = averaged()
+    for _ in range(2):
+        assert rig.bank.nudge_gain(5, 3.0)[0]
+    time.sleep(0.4)
+    assert averaged() - before == pytest.approx(6.0, abs=1.5)
+
+
+def test_compressor_gain_reduction_follows_the_threshold(make_rig):
+    rig = make_rig()
+    assert wait_for(lambda: rig.bank.live()["reduction"][0] is not None)
+    rig.bank.set_param("channel", 1, "dyn_thr", -60)  # as low as it goes
+    assert wait_for(lambda: (rig.bank.live()["reduction"][0] or 0) > 3)
+    rig.bank.set_param("channel", 1, "dyn_on", False)
+    assert wait_for(lambda: rig.bank.live()["reduction"][0] == 0.0)
+
+
+def test_spectrum_source_can_be_changed_and_the_page_is_told(make_rig):
+    rig = make_rig()
+    assert wait_for(lambda: rig.bank.snapshot()["rta"]["source"] == 72)
+    assert rig.bank.snapshot()["rta"]["label"] == "Main L/R"
+    assert rig.bank.set_rta_source("ch:5")[0]
+    assert wait_for(lambda: rig.sim.state["/-prefs/rta/source"] == 6)
+    assert rig.bank.snapshot()["rta"]["label"] == "Channel 5"
+    for bad in ("ch:0", "ch:33", "bus:17", "mtx:7", "bogus", "ch:"):
+        assert not rig.bank.set_rta_source(bad)[0]
+
+
+@pytest.mark.parametrize("forms,expected_form", [(("s",), 1), (("siii",), 2)])
+def test_meter_feed_finds_the_request_form_the_console_accepts(forms, expected_form):
+    from mixer.x32_client import X32Client
+
+    sim = X32Simulator(meter_forms=forms).start()
+    client = X32Client(sim.host, sim.port)
+    feed = MeterFeed(client.send)
+    client.on_meter = feed.on_meter
+    try:
+        assert client.connect(2)
+        feed.start()
+        assert wait_for(lambda: feed.frame(INPUTS) is not None, timeout=12)
+        assert feed.form == expected_form and feed.form_confirmed
+    finally:
+        feed.stop()
+        client.close()
+        sim.stop()
+
+
+def test_meter_data_is_never_mixed_into_settings(make_rig):
+    rig = make_rig()
+    assert wait_for(lambda: rig.bank.live()["rta"] is not None)
+    assert rig.engine.client.cached("/meters/15") is None

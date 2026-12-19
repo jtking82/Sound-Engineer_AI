@@ -1,0 +1,127 @@
+import numpy as np
+
+from ai.advisor import Advisor
+from audio.bands import BAND_CENTERS, BandAnalyzer, LevelFrame
+from audio.sources import SyntheticSource
+
+SR = 48000
+
+
+def frames_for(scenario, seconds=40, hop=0.1):
+    """Yield (time, LevelFrame) by running a synthetic room through the analyzer."""
+    src = SyntheticSource(scenario, SR)
+    buf = src._buffer_for(scenario)
+    analyzer = BandAnalyzer(SR)
+    t = 0.0
+    pos = 0
+    block = 1024
+    while t < seconds:
+        if pos + block > buf.size:
+            pos = 0
+        frame = analyzer.push(buf[pos : pos + block])
+        pos += block
+        t += block / SR
+        if frame is not None:
+            yield t, frame
+
+
+def run(scenario, seconds=40, **kw):
+    adv = Advisor(**kw)
+    last = []
+    for t, frame in frames_for(scenario, seconds):
+        last = adv.update(frame, t)
+    return adv, last
+
+
+def ids(suggestions):
+    return {s.id for s in suggestions}
+
+
+def test_balanced_room_has_no_suggestions():
+    adv, out = run("balanced")
+    assert out == []
+    assert adv.analysis.signal == "ok"
+    assert all(b.state == "ok" for b in adv.analysis.bands)
+
+
+def test_muddy_room_suggests_cutting_250():
+    _, out = run("muddy")
+    assert "eq:250:cut" in ids(out)
+    s = next(s for s in out if s.id == "eq:250:cut")
+    assert s.delta_db < 0 and s.param == "eq" and s.centre_hz == 250
+    assert "Muddy" in s.title
+
+
+def test_harsh_room_suggests_cutting_2k():
+    _, out = run("harsh")
+    assert "eq:2000:cut" in ids(out)
+
+
+def test_boomy_room_flags_low_end():
+    _, out = run("boomy")
+    assert ids(out) & {"eq:63:cut", "eq:125:cut"}
+
+
+def test_issue_must_persist_before_it_is_reported():
+    adv = Advisor(persist_s=10.0)
+    out_early = []
+    for t, frame in frames_for("muddy", seconds=6):
+        out_early = adv.update(frame, t)
+    assert out_early == []  # only about 6 s so far
+
+
+def test_clipping_is_reported_and_blocks_tone_advice():
+    _, out = run("clipping", seconds=15)
+    assert ids(out) == {"clip"}
+
+
+def test_silence_reports_no_sound():
+    adv, out = run("silent", seconds=5)
+    assert ids(out) == {"silent"}
+    assert adv.analysis.signal == "silent"
+
+
+def test_loudness_limit():
+    # 'loud' measures about -25 dBFS(A); with a +100 dB offset that is ~75 dB(A)
+    _, out = run("loud", seconds=15, level_limit_db=70.0, spl_offset_db=100.0)
+    level = next(s for s in out if s.id == "level")
+    assert level.param == "fader" and level.delta_db < 0
+
+
+def test_loudness_ignored_when_no_limit_set():
+    _, out = run("loud", seconds=15)
+    assert "level" not in ids(out)
+
+
+def test_issue_clears_when_room_recovers():
+    adv = Advisor(persist_s=5.0)
+    t_end = 0.0
+    for t, frame in frames_for("muddy", seconds=25):
+        out = adv.update(frame, t)
+        t_end = t
+    assert "eq:250:cut" in ids(out)
+    for t, frame in frames_for("balanced", seconds=25):
+        out = adv.update(frame, t_end + t)
+    assert out == []
+
+
+def test_at_most_two_tone_suggestions_at_once():
+    _, out = run("boomy", seconds=40, max_eq_suggestions=2)
+    assert len([s for s in out if s.kind == "eq"]) <= 2
+
+
+def test_synthetic_balanced_room_matches_advisor_target():
+    from ai.advisor import TARGET_DB
+    from audio.sources import BALANCED_TILT
+
+    assert BALANCED_TILT == TARGET_DB
+
+
+def test_room_is_only_declared_settled_after_listening_long_enough():
+    adv = Advisor(persist_s=10.0)
+    flags = []
+    for t, frame in frames_for("balanced", seconds=14):
+        adv.update(frame, t)
+        flags.append((t, adv.analysis.settled))
+    assert not any(settled for t, settled in flags if t < 9.9)
+    assert flags[-1][1] is True

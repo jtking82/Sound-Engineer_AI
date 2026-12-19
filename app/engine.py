@@ -1,0 +1,617 @@
+"""The engine: connects the microphone, advisor, safety guard and console.
+
+It owns the three operating modes:
+
+* ``monitor``: listen and report only. Nothing is proposed or changed.
+* ``suggest``: propose changes; a person taps Apply.
+* ``auto``: apply small, bounded changes by itself.
+
+``snapshot()`` returns everything the dashboard needs as plain data.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+from typing import Callable, Optional
+
+from ai.advisor import TOO_LITTLE, TOO_MUCH, Advisor, Suggestion, hz_text
+from ai.safety import Limits, Origin, Plan, SafetyGuard
+from app.channel_bank import ChannelBank
+from app.settings import MODES, Settings
+from audio.bands import BandAnalyzer, LevelFrame
+from mixer.x32_client import X32_PORT, X32Client
+from mixer.x32_meters import MeterFeed
+from mixer.x32_values import (
+    MixTarget,
+    db_to_eq_gain,
+    db_to_fader,
+    eq_freq_to_hz,
+    eq_gain_to_db,
+    fader_to_db,
+    main_target,
+    stream_target,
+)
+
+log = logging.getLogger(__name__)
+
+TICK_SECONDS = 0.2
+FRAME_STALE_SECONDS = 2.0
+DISMISS_SECONDS = 300.0
+# If auto mode makes this many changes within the window, it hands control back.
+RUNAWAY_CHANGES = 12
+RUNAWAY_WINDOW_S = 600.0
+MODE_NAMES = {"monitor": "Watch", "suggest": "Suggest", "auto": "Auto"}
+USABLE_EQ_TYPES = {1, 2, 3, 4}  # shelves and parametric bands have a gain control
+MAX_EQ_REACH_OCTAVES = 0.5  # an EQ band this close to the problem can be used for it
+
+
+def limits_from(settings: Settings) -> Limits:
+    return Limits(
+        auto_step_db=settings.auto_step_db,
+        approved_step_db=settings.approved_step_db,
+        min_interval_s=settings.min_interval_s,
+        eq_max_cut_db=settings.eq_max_cut_db,
+        eq_max_boost_db=settings.eq_max_boost_db,
+        fader_max_down_db=settings.fader_max_down_db,
+        fader_max_up_db=settings.fader_max_up_db,
+        auto_boost=settings.auto_boost,
+    )
+
+
+class Engine:
+    def __init__(
+        self,
+        settings: Settings,
+        source,
+        x32_port: int = X32_PORT,
+        simulated: bool = False,
+        clock: Callable[[], float] = time.monotonic,
+        advisor_overrides: Optional[dict] = None,
+    ) -> None:
+        self.settings = settings
+        self._advisor_overrides = advisor_overrides or {}
+        self.source = source
+        self.x32_port = x32_port
+        self.simulated = simulated
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+
+        self.main: MixTarget = main_target()
+        self.stream: MixTarget = stream_target(settings.stream_matrix)
+        self.guard = SafetyGuard(limits_from(settings))
+        self.advisor = self._make_advisor()
+        sample_rate = getattr(source, "resolve_sample_rate", lambda: source.sample_rate)()
+        self.analyzer = BandAnalyzer(sample_rate=sample_rate)
+        self.client: Optional[X32Client] = None
+        self.meters: Optional[MeterFeed] = None
+        self.channels = ChannelBank(self)
+
+        self._frame: Optional[LevelFrame] = None
+        self._proposals: list[dict] = []
+        self._findings: list[Suggestion] = []
+        self._dismissed: dict[str, float] = {}
+        self._events: deque = deque(maxlen=100)
+        self._auto_times: deque = deque()
+        self._labels: dict[str, str] = {}
+        self._polled_once = False
+
+        self.mode = settings.mode
+        if self.mode == "auto":  # automatic mode is never switched on silently at start-up
+            self.mode = "suggest"
+            self._event("Started in Suggest mode. Automatic mode must be switched on each time.")
+
+    # ------------------------------------------------------------------ lifecycle
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._connect_console()
+        self.source.start(self._on_audio)
+        for target in (self._tick_loop, self._poll_loop):
+            thread = threading.Thread(target=target, daemon=True)
+            thread.start()
+            self._threads.append(thread)
+
+    def stop(self) -> None:
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(timeout=2.0)
+        self._threads.clear()
+        self.source.stop()
+        self._close_console()
+
+    def _close_console(self) -> None:
+        if self.meters is not None:
+            self.meters.stop()
+            self.meters = None
+        if self.client is not None:
+            self.client.close()
+            self.client = None
+
+    def _make_advisor(self) -> Advisor:
+        s = self.settings
+        calibrated = s.spl_offset_db is not None
+        return Advisor(
+            **{
+                "tolerance_db": s.tolerance_db,
+                "persist_s": s.persist_seconds,
+                "level_limit_db": s.level_limit_db if calibrated else None,
+                "spl_offset_db": s.spl_offset_db or 0.0,
+                **self._advisor_overrides,
+            }
+        )
+
+    def _connect_console(self) -> None:
+        self._close_console()
+        if not self.settings.x32_host:
+            return
+        client = X32Client(
+            self.settings.x32_host, self.x32_port,
+            on_change=self._on_console_change, on_meter=self._on_meter,
+        )
+        self.client = client
+        feed = MeterFeed(client.send)
+        self.meters = feed
+
+        def connect() -> None:
+            if client.connect(timeout=3.0):
+                self._event(f"Connected to the X32 at {self.settings.x32_host}.")
+            else:
+                self._event(f"Could not reach an X32 at {self.settings.x32_host}. Still trying.")
+            if self.meters is feed:  # (not replaced while we were connecting)
+                feed.start()
+
+        threading.Thread(target=connect, daemon=True).start()
+
+    def apply_settings(self, new: Settings) -> None:
+        """Take on changed settings while running."""
+        with self._lock:
+            old = self.settings
+            self.settings = new
+            self.guard.limits = limits_from(new)
+            self.advisor = self._make_advisor()
+            self.stream = stream_target(new.stream_matrix)
+            if new.mode != old.mode and new.mode in MODES:
+                self.mode = new.mode
+            reconnect = new.x32_host != old.x32_host
+        if reconnect:
+            self._connect_console()
+
+    def _on_meter(self, address: str, blob: bytes) -> None:
+        feed = self.meters
+        if feed is not None:
+            feed.on_meter(address, blob)
+
+    # ------------------------------------------------------------------ audio in
+
+    def _on_audio(self, block) -> None:
+        frame = self.analyzer.push(block)
+        if frame is not None:
+            with self._lock:
+                self._frame = frame
+
+    # ------------------------------------------------------------------ console state
+
+    def _watch_addresses(self) -> list[str]:
+        addrs: list[str] = []
+        for t in (self.main, self.stream):
+            addrs += [t.fader, t.on, t.eq_on]
+            for band in range(1, 7):
+                addrs += [t.eq_gain(band), t.eq_freq(band), t.eq_type(band)]
+        return addrs
+
+    def _poll_loop(self) -> None:
+        while not self._stop.is_set():
+            self._refresh_console()
+            if self._polled_once:
+                try:
+                    self.channels.refresh_overview()
+                except Exception:
+                    log.exception("channel refresh failed")
+            self._stop.wait(5.0 if self._polled_once else 1.0)
+
+    def _refresh_console(self) -> None:
+        client = self.client
+        if client is None:
+            return
+        for address in self._watch_addresses():
+            if self._stop.is_set():
+                return
+            if client.get(address, timeout=0.4) is None and not client.online:
+                return  # console not answering; don't wait on every address
+        self._polled_once = True
+
+    def _raw(self, address: str) -> Optional[float]:
+        client = self.client
+        values = client.cached(address) if client else None
+        if not values:
+            return None
+        try:
+            return float(values[0])
+        except (TypeError, ValueError):
+            return None
+
+    def _fader_db(self, t: MixTarget) -> Optional[float]:
+        raw = self._raw(t.fader)
+        return None if raw is None else fader_to_db(raw)
+
+    def _eq_gain_db(self, t: MixTarget, band: int) -> Optional[float]:
+        raw = self._raw(t.eq_gain(band))
+        return None if raw is None else eq_gain_to_db(raw)
+
+    def _eq_bands(self, t: MixTarget) -> dict[int, float]:
+        """Bands that have a gain control, with their frequencies in Hz."""
+        found = {}
+        for band in range(1, 7):
+            kind, freq = self._raw(t.eq_type(band)), self._raw(t.eq_freq(band))
+            if kind is not None and freq is not None and int(kind) in USABLE_EQ_TYPES:
+                found[band] = eq_freq_to_hz(freq)
+        return found
+
+    def _band_near(self, t: MixTarget, centre_hz: int) -> Optional[int]:
+        import math
+
+        best, best_distance = None, MAX_EQ_REACH_OCTAVES + 1e-9
+        for band, hz in self._eq_bands(t).items():
+            distance = abs(math.log2(hz / centre_hz))
+            if distance < best_distance:
+                best, best_distance = band, distance
+        return best
+
+    def _on_console_change(self, address: str, params: tuple) -> None:
+        """Called when the console reports a value (including changes by other devices)."""
+        # The console reports every change on every channel. Only the two mixes
+        # this app manages matter here; riding channel faders is normal mixing.
+        mix = next((t for t in (self.main, self.stream) if address.startswith(t.base + "/")), None)
+        if mix is None or not params:
+            return
+        try:
+            raw = float(params[0])
+        except (TypeError, ValueError):
+            return
+        if address == mix.fader:
+            db = fader_to_db(raw)
+        elif "/eq/" in address and address.endswith("/g"):
+            db = eq_gain_to_db(raw)
+        else:
+            return
+        with self._lock:
+            if self.guard.note_external(address, db, raw, self._clock()):
+                self._event(
+                    f"Someone changed {self._describe(mix, address)} by hand. Automatic "
+                    f"changes to the {self._short(mix)} are paused for "
+                    f"{self.guard.limits.external_hold_s:.0f} seconds.",
+                    "person",
+                )
+
+    @staticmethod
+    def _short(t: MixTarget) -> str:
+        return "main mix" if t.key == "main" else "stream mix"
+
+    def _describe(self, t: MixTarget, address: str) -> str:
+        if address == t.fader:
+            return f"the {self._short(t)} volume"
+        band = int(address.split("/eq/")[1].split("/")[0])
+        freq = self._raw(t.eq_freq(band))
+        where = f"the {hz_text(round(eq_freq_to_hz(freq)))} EQ" if freq is not None else f"EQ band {band}"
+        return f"{where} on the {self._short(t)}"
+
+    # ------------------------------------------------------------------ main loop
+
+    def _tick_loop(self) -> None:
+        while not self._stop.wait(TICK_SECONDS):
+            try:
+                self.tick()
+            except Exception:
+                log.exception("tick failed")
+
+    def tick(self) -> None:
+        now = self._clock()
+        with self._lock:
+            frame = self._frame
+            stale = frame is None or (time.time() - frame.timestamp) > FRAME_STALE_SECONDS
+            if stale:
+                findings = [Suggestion(
+                    "nomic", "warning", "warning", "No audio from the microphone",
+                    "The app is not receiving audio. Check the microphone, its USB cable "
+                    "and the selected input in Settings.",
+                )]
+            else:
+                findings = self.advisor.update(frame, now)
+            findings = [f for f in findings if self._dismissed.get(f.id, 0.0) <= now]
+            self._findings = findings
+            self._proposals = self._resolve_all(findings, now, stale)
+
+            if self.mode == "auto" and not stale and self._auto_allowed():
+                for proposal in self._proposals:
+                    plan = proposal.pop("_plan", None)
+                    if plan is not None and plan.allowed and proposal.get("_auto_ok"):
+                        self._write(proposal, plan, Origin.AUTO, now)
+            for proposal in self._proposals:
+                proposal.pop("_plan", None)
+                proposal.pop("_auto_ok", None)
+
+    def _auto_allowed(self) -> bool:
+        client = self.client
+        if client is None or not client.online or self.guard.hands_off:
+            return False
+        return self.advisor.analysis.signal == "ok"
+
+    # ------------------------------------------------------------------ proposals
+
+    def _resolve_all(self, findings: list[Suggestion], now: float, stale: bool) -> list[dict]:
+        origin = Origin.AUTO if self.mode == "auto" else Origin.APPROVED
+        out = []
+        for s in findings:
+            proposal = {
+                "id": s.id, "kind": s.kind, "severity": s.severity,
+                "title": s.title, "detail": s.detail,
+                "can_apply": False, "button": "", "note": "", "auto": False,
+            }
+            if s.param is not None:
+                self._attach_change(proposal, s, origin, now)
+            out.append(proposal)
+        return out
+
+    def _attach_change(self, proposal: dict, s: Suggestion, origin: Origin, now: float) -> None:
+        client = self.client
+        if s.param == "fader":
+            target, kind = self.main, "fader"
+            address, band = target.fader, None
+            current = self._fader_db(target)
+        else:
+            target, kind = self.main, "eq"
+            band = self._band_near(target, s.centre_hz or 0)
+            if band is None:
+                proposal["note"] = (
+                    f"There is no EQ band near {hz_text(s.centre_hz)} on the main mix. "
+                    f"Set one of its bands there on the X32 and I can adjust it."
+                )
+                return
+            address = target.eq_gain(band)
+            current = self._eq_gain_db(target, band)
+            if self._raw(target.eq_on) == 0:
+                proposal["note"] = "The EQ is switched off on the main mix, so it can't be changed."
+                return
+
+        if client is None or not client.online or current is None:
+            proposal["note"] = "Can't read the console right now, so nothing can be changed."
+            return
+
+        plan = self.guard.plan(address, kind, current, s.delta_db, origin, now)
+        label = (
+            f"the main mix volume" if kind == "fader"
+            else f"{hz_text(s.centre_hz)} on the main mix"
+        )
+        self._labels[address] = label
+        proposal.update(
+            address=address, _kind=kind, _current=current, _label=label, _centre=s.centre_hz,
+            can_apply=plan.allowed and origin != Origin.AUTO,
+            auto=origin == Origin.AUTO,
+        )
+        if plan.allowed:
+            verb = "Turn down" if plan.applied_db < 0 and kind == "fader" else (
+                "Turn up" if kind == "fader" else ("Cut" if plan.applied_db < 0 else "Boost"))
+            proposal["button"] = f"{verb} {label} by {abs(plan.applied_db):g} dB"
+            if origin == Origin.AUTO:
+                proposal["note"] = "Adjusting automatically."
+        else:
+            proposal["note"] = plan.reason
+        proposal["_plan"] = plan
+        proposal["_auto_ok"] = origin == Origin.AUTO
+
+    # ------------------------------------------------------------------ writing
+
+    def _write(self, proposal: dict, plan: Plan, origin: Origin, now: float) -> None:
+        address, kind = proposal["address"], proposal["_kind"]
+        current = proposal["_current"]
+        before_raw = self._raw(address)
+        if before_raw is None or self.client is None:
+            return
+        new_raw = db_to_fader(plan.new_db) if kind == "fader" else db_to_eq_gain(plan.new_db)
+        self.client.set(address, float(new_raw))
+        self.guard.commit(address, current, before_raw, plan.new_db, now)
+        verb = "lowered" if plan.applied_db < 0 else "raised"
+        what = f"{proposal['_label']} by {abs(plan.applied_db):g} dB (now {plan.new_db:+g} dB)"
+        reason = proposal.get("title", "")
+        if origin == Origin.AUTO:
+            text = f"Automatically {verb} {what}. Reason: {reason}."
+        elif origin == Origin.APPROVED:
+            text = f"You approved it: {verb} {what}. Reason: {reason}."
+        else:
+            text = f"{verb.capitalize()} {what}."
+        self._event(text, origin.value)
+        if origin == Origin.AUTO:
+            self._auto_times.append(now)
+            while self._auto_times and now - self._auto_times[0] > RUNAWAY_WINDOW_S:
+                self._auto_times.popleft()
+            if len(self._auto_times) >= RUNAWAY_CHANGES:
+                self.mode = "suggest"
+                self._auto_times.clear()
+                self._event(
+                    "Automatic mode paused itself after many changes in a short time. "
+                    "Check the microphone and the mix, then switch it back on if all is well.",
+                    "warning",
+                )
+
+    # ------------------------------------------------------------------ actions from the dashboard
+
+    def set_mode(self, mode: str) -> tuple[bool, str]:
+        if mode not in MODES:
+            return False, "Unknown mode."
+        with self._lock:
+            if mode != self.mode:
+                self.mode = mode
+                self._auto_times.clear()
+                self._event(f"Mode changed to {MODE_NAMES[mode]}.", "info")
+        return True, ""
+
+    def set_hands_off(self, on: bool) -> None:
+        with self._lock:
+            if self.guard.hands_off != on:
+                self.guard.hands_off = on
+                self._event(
+                    "HANDS OFF is on. The app will not change anything on the console."
+                    if on else "Hands-off switched off.",
+                    "warning" if on else "info",
+                )
+
+    def apply(self, suggestion_id: str) -> tuple[bool, str]:
+        with self._lock:
+            now = self._clock()
+            finding = next((f for f in self._findings if f.id == suggestion_id), None)
+            if finding is None:
+                return False, "That suggestion is no longer current."
+            if self.mode == "monitor":
+                return False, "Switch to Suggest or Auto to make changes."
+            proposal = {
+                "id": finding.id, "title": finding.title, "can_apply": False,
+                "button": "", "note": "",
+            }
+            self._attach_change(proposal, finding, Origin.APPROVED, now)
+            plan = proposal.get("_plan")
+            if plan is None or not plan.allowed:
+                return False, proposal.get("note") or "This can't be applied right now."
+            self._write(proposal, plan, Origin.APPROVED, now)
+            return True, ""
+
+    def dismiss(self, suggestion_id: str) -> None:
+        with self._lock:
+            self._dismissed[suggestion_id] = self._clock() + DISMISS_SECONDS
+            self._proposals = [p for p in self._proposals if p["id"] != suggestion_id]
+            self._event("Suggestion dismissed for 5 minutes.", "info")
+
+    def nudge(self, target_key: str, delta_db: float) -> tuple[bool, str]:
+        """Move a mix's overall volume by a small amount (a person pressed a button)."""
+        with self._lock:
+            target = self.main if target_key == "main" else self.stream if target_key == "stream" else None
+            if target is None:
+                return False, "Unknown mix."
+            current = self._fader_db(target)
+            if current is None or self.client is None or not self.client.online:
+                return False, "Can't read the console right now."
+            now = self._clock()
+            plan = self.guard.plan(target.fader, "fader", current,
+                                   max(-3.0, min(3.0, float(delta_db))), Origin.MANUAL, now)
+            if not plan.allowed:
+                return False, plan.reason
+            label = f"the {self._short(target)} volume"
+            self._labels[target.fader] = label
+            self._write(
+                {"address": target.fader, "_kind": "fader", "_current": current,
+                 "_label": label, "title": "Button pressed"},
+                plan, Origin.MANUAL, now,
+            )
+            return True, ""
+
+    def revert_all(self) -> tuple[bool, str]:
+        """Put back everything the app changed. Allowed even in hands-off mode."""
+        with self._lock:
+            items = self.guard.take_reverts()
+            if not items or self.client is None:
+                return False, "The app hasn't changed anything yet."
+            for address, raw in items:
+                self.client.set(address, float(raw))
+            self._event(f"Put back {len(items)} control(s) the way they were.", "info")
+            return True, ""
+
+    def set_scenario(self, name: str) -> tuple[bool, str]:
+        if not self.simulated or not hasattr(self.source, "set_scenario"):
+            return False, "Only available in simulation."
+        try:
+            self.source.set_scenario(name)
+        except ValueError as error:
+            return False, str(error)
+        self._event(f"Simulated room changed to '{name}'.", "info")
+        return True, ""
+
+    # ------------------------------------------------------------------ reporting
+
+    def _event(self, text: str, kind: str = "info") -> None:
+        with self._lock:
+            self._events.appendleft({"time": time.time(), "text": text, "kind": kind})
+
+    def _mix_info(self, t: MixTarget) -> dict:
+        fader = self._fader_db(t)
+        changes = []
+        for address in self.guard.touched():
+            if address.startswith(t.base + "/"):
+                base = self.guard.baseline(address)
+                raw = self._raw(address)
+                if base is None or raw is None:
+                    continue
+                now_db = fader_to_db(raw) if address.endswith("/fader") else eq_gain_to_db(raw)
+                if abs(now_db - base) >= 0.05:
+                    changes.append({
+                        "what": self._labels.get(address, address),
+                        "delta_db": round(now_db - base, 2),
+                    })
+        return {
+            "key": t.key, "label": t.label,
+            "fader_db": None if fader is None else round(fader, 1),
+            "on": None if self._raw(t.on) is None else bool(self._raw(t.on)),
+            "app_changes": changes,
+        }
+
+    def _headline(self, signal: str, online: bool, settled: bool = True) -> dict:
+        if signal == "clipping":
+            return {"level": "problem", "text": "The microphone is overloaded"}
+        if self.client is not None and not online:
+            return {"level": "attention", "text": "Can't reach the X32"}
+        if signal in ("silent", "none"):
+            return {"level": "attention", "text": "No sound heard"}
+        issues = [f for f in self._findings if f.kind in ("eq", "level")]
+        if issues:
+            return {"level": "attention", "text": issues[0].title}
+        if not settled:  # don't call the room fine before listening long enough to know
+            return {"level": "neutral", "text": "Listening"}
+        return {"level": "good", "text": "Sounds balanced"}
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            analysis = self.advisor.analysis
+            calibrated = self.settings.spl_offset_db is not None
+            client = self.client
+            online = bool(client and client.online)
+            shown = [] if self.mode == "monitor" else list(self._proposals)
+            return {
+                "time": time.time(),
+                "mode": self.mode,
+                "hands_off": self.guard.hands_off,
+                "simulated": self.simulated,
+                "headline": self._headline(analysis.signal, online, analysis.settled),
+                "console": {
+                    "configured": client is not None,
+                    "online": online,
+                    "host": self.settings.x32_host,
+                    "model": (client.info.get("model") if client else None),
+                    "name": (client.info.get("name") if client else None),
+                },
+                "audio": {
+                    "signal": analysis.signal,
+                    "level_db": None if analysis.level_db is None else round(analysis.level_db, 1),
+                    "unit": "dB SPL (A)" if calibrated else "dBFS (A), not calibrated",
+                    "calibrated": calibrated,
+                    "level_limit_db": self.settings.level_limit_db if calibrated else None,
+                    "tolerance_db": self.settings.tolerance_db,
+                    "bands": [
+                        {"hz": b.hz, "label": hz_text(b.hz), "dev_db": round(b.dev_db, 1),
+                         "level_db": round(b.level_db, 1), "state": b.state,
+                         "word": (TOO_MUCH[b.hz] if b.state == "high"
+                                  else TOO_LITTLE[b.hz] if b.state == "low" else "")}
+                        for b in analysis.bands
+                    ],
+                },
+                "mixes": [self._mix_info(self.main), self._mix_info(self.stream)],
+                "suggestions": [
+                    {k: v for k, v in p.items() if not k.startswith("_") and k != "address"}
+                    for p in shown
+                ],
+                "events": list(self._events)[:30],
+                "limits": self.guard.limits.to_dict(),
+                "scenario": getattr(self.source, "scenario", None) if self.simulated else None,
+            }

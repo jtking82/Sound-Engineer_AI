@@ -73,3 +73,42 @@ The displayed values are relative raw FFT levels. They are not calibrated dB SPL
 5. Add visualization.
 6. Later integrate the UMIK-1 measurement microphone and investigate calibration.
 7. Begin read-only X32 OSC communication after the audio-analysis foundation is established.
+
+
+## Live dashboard and Mixer
+
+**Status:** Implemented and tested against a simulated X32; not yet run on a real console  
+**Branch:** `feature/live-dashboard`
+
+### What was added
+
+- A booth web app (standard-library HTTP server, plain HTML, CSS and JavaScript, works offline) that an iPad can open.
+- A Dashboard that listens to the room microphone, compares octave bands with a target curve, and runs in Watch, Suggest or Auto mode through a safety guard with hard limits.
+- An OSC client for the X32 (`/xremote` keep-alive, change notifications) and an in-memory simulated console that speaks real OSC, so everything can be tested without hardware.
+- A Mixer page: 32 channel strips (name, colour, fader, mute, meter, compressor reduction), main and stream strips, a 100-bin spectrum with peak hold, and a detail panel for the selected channel with preamp gain, a four-band EQ curve with draggable points, and compressor controls.
+
+### Decisions
+
+- Python engine on a booth computer plus a web page, because it has to run on Linux, Mac and iPad.
+- Auto mode is never remembered between sessions.
+- Preamp gain is locked by default, limited in step and in total drift, and resolved through the console's input routing. Phantom power is not offered.
+- Channel fader moves made by people are not treated as external changes to the main mix, so they do not pause Auto.
+- Meter data (`/meters/...` blobs) is handled separately from settings so it can never be mistaken for a parameter.
+
+### Protocol notes
+
+Taken from the unofficial X32 OSC protocol document and checked against its worked examples:
+
+- Meters: `/meters/1` is 96 floats (32 inputs, 32 gate reductions, 32 dynamics reductions). `/meters/2` is 49 floats (16 buses, 6 matrices, main L, main R, mono, then dynamics). Floats are little-endian linear amplitude.
+- `/meters/15` is 100 little-endian int16 values; dB is value / 256, over 100 log-spaced bins from 20 Hz to 18.66 kHz.
+- Preamp gain is `/headamp/000-127/gain` from -12 to +60 dB in 0.5 dB steps (0-31 local, 32-79 AES50-A, 80-127 AES50-B).
+
+### Not verified on real hardware
+
+RTA layout and whether it needs the RTA screen open, the gain-reduction scale, the EQ Q direction, the preamp mapping, and the meter request form. See the README.
+
+### Next steps
+
+1. Run against the real X32 with Hands off on and compare each value with the console's screen.
+2. Add gate and low-cut controls to the Mixer.
+3. Calibrate the UMIK-1 and tune the target curve in the room.
