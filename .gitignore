@@ -41,3 +41,6 @@ audio_output/
 # Test and coverage output
 .coverage
 htmlcov/
+
+# Assistant change log
+logs/
