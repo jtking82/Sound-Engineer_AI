@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b0b0b">
+<title>Sound Assistant</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --surface-2: #232323;
+    --ink: #efefef;
+    --ink-2: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255,255,255,0.10);
+    --series: #338ced;
+    --good: #0aac23;
+    --warning: #fbb315;
+    --serious: #f18a59;
+    --critical: #dc3c3d;
+    --good-ink: #53c556;
+    --on-warning: #0b0b0b;
+    --zone: rgba(255,255,255,0.06);
+    --radius: 14px;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --page: #f9f9f9;
+      --surface: #ffffff;
+      --surface-2: #f1f1f1;
+      --ink: #191919;
+      --ink-2: #666666;
+      --grid: #e7e7e7;
+      --axis: #c2c2c2;
+      --border: rgba(11,11,11,0.10);
+      --series: #257de0;
+      --good-ink: #006c10;
+      --zone: rgba(11,11,11,0.05);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--page); color: var(--ink);
+    font: 17px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, sans-serif;
+    padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+             max(24px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  }
+  button {
+    font: inherit; color: inherit; border: 1px solid var(--border); background: var(--surface-2);
+    border-radius: 12px; padding: 12px 18px; min-height: 48px; cursor: pointer;
+    touch-action: manipulation;
+  }
+  button:active { transform: scale(0.98); }
+  button:focus-visible { outline: 3px solid var(--series); outline-offset: 2px; }
+  button[disabled] { opacity: 0.45; cursor: default; transform: none; }
+  h2 { font-size: 15px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+       color: var(--ink-2); margin: 0 0 12px; }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  header h1 { font-size: 22px; margin: 0 auto 0 0; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
+          background: var(--surface); border: 1px solid var(--border); font-size: 15px; color: var(--ink-2); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; }
+
+  .status { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
+  .status .icon { font-size: 34px; width: 54px; height: 54px; border-radius: 50%; display: grid;
+                  place-items: center; flex: none; font-weight: 700; }
+  .status .headline { font-size: 28px; font-weight: 650; line-height: 1.15; }
+  .status .sub { color: var(--ink-2); margin-top: 2px; }
+
+  .controls { display: grid; grid-template-columns: 1fr auto; gap: 12px; margin-bottom: 12px; }
+  .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 8px; }
+  .mode { text-align: left; padding: 14px 16px; background: transparent; border-color: transparent; }
+  .mode strong { display: block; font-size: 20px; }
+  .mode span { display: block; color: var(--ink-2); font-size: 14px; }
+  .mode[aria-pressed="true"] { background: var(--series); border-color: var(--series); color: #fff; }
+  .mode[aria-pressed="true"] span { color: rgba(255,255,255,0.88); }
+  .mode.auto[aria-pressed="true"] { background: var(--warning); border-color: var(--warning); color: var(--on-warning); }
+  .mode.auto[aria-pressed="true"] span { color: rgba(11,11,11,0.8); }
+  .handsoff { background: var(--critical); border-color: var(--critical); color: #fff; font-weight: 700;
+              font-size: 22px; padding: 14px 28px; border-radius: var(--radius); min-width: 170px; }
+
+  .grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; align-items: start; }
+  .col { display: grid; gap: 12px; }
+
+  .item { border-radius: 12px; padding: 14px; background: var(--surface-2); margin-bottom: 10px; }
+  .item:last-child { margin-bottom: 0; }
+  .item .title { font-weight: 650; font-size: 19px; display: flex; gap: 8px; align-items: baseline; }
+  .item .detail { color: var(--ink-2); margin: 4px 0 0; }
+  .item .actions { display: flex; gap: 10px; margin-top: 12px; }
+  .approve { background: var(--good); border-color: var(--good); color: #fff; font-weight: 650; flex: 1; }
+  .dismiss { flex: 0 0 auto; }
+  .tag { font-size: 13px; font-weight: 650; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
+  .empty { color: var(--ink-2); }
+  .hint { color: var(--ink-2); font-size: 15px; margin: 10px 0 0; }
+
+  /* Room balance chart */
+  .balance { position: relative; display: grid; grid-template-columns: 34px repeat(8, 1fr); gap: 0 4px; }
+  .axis { position: relative; height: 200px; font-size: 12px; color: var(--ink-2); }
+  .axis span { position: absolute; right: 4px; transform: translateY(-50%); }
+  .bar-col { position: relative; height: 200px; cursor: pointer; }
+  .bar-col .zone { position: absolute; left: 0; right: 0; background: var(--zone); }
+  .bar-col .mid { position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid var(--axis); }
+  .bar-col .gl { position: absolute; left: 0; right: 0; border-top: 1px solid var(--grid); }
+  .bar { position: absolute; left: 22%; right: 22%; background: var(--series); }
+  .bar.up { border-radius: 4px 4px 0 0; }
+  .bar.down { border-radius: 0 0 4px 4px; }
+  .bar.off { background: var(--warning); }
+  .bar-col .val { position: absolute; left: 0; right: 0; text-align: center; font-size: 13px;
+                  font-weight: 650; color: var(--ink); }
+  .labels { display: grid; grid-template-columns: 34px repeat(8, 1fr); gap: 4px; margin-top: 8px; }
+  .labels div { text-align: center; font-size: 13px; color: var(--ink-2); line-height: 1.2; }
+  .labels b { display: block; color: var(--ink); font-weight: 600; font-size: 14px; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 14px; color: var(--ink-2); margin-top: 10px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .tip { position: absolute; z-index: 5; pointer-events: none; background: var(--ink); color: var(--page);
+         padding: 8px 10px; border-radius: 8px; font-size: 14px; max-width: 220px; display: none;
+         box-shadow: 0 4px 16px rgba(0,0,0,0.3); }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; color: var(--ink-2); font-size: 15px; min-height: 32px; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; margin-top: 8px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--grid); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* Level meter */
+  .meter { position: relative; height: 28px; border-radius: 8px; background: var(--surface-2); overflow: hidden; }
+  .meter .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--series); border-radius: 0 4px 4px 0; }
+  .meter .tzone { position: absolute; top: 0; bottom: 0; background: var(--zone); border-left: 1px dashed var(--axis); border-right: 1px dashed var(--axis); }
+  .meter .target { position: absolute; top: -2px; bottom: -2px; width: 3px; background: var(--ink); border-radius: 2px; }
+  .scale { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-2); margin-top: 4px; }
+  .bigline { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .big { font-size: 34px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+  .row button { flex: 1 1 auto; }
+
+  /* Mix */
+  .mix + .mix { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grid); }
+  .mix .name { font-weight: 650; font-size: 18px; display: flex; justify-content: space-between; gap: 8px; }
+  .mix .fader { font-variant-numeric: tabular-nums; }
+  .eq { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 10px; }
+  .eq div { background: var(--surface-2); border-radius: 8px; padding: 6px 4px; text-align: center; font-size: 13px; color: var(--ink-2); }
+  .eq b { display: block; color: var(--ink); font-size: 15px; font-variant-numeric: tabular-nums; }
+  .changed { color: var(--ink); font-weight: 650; }
+
+  /* Activity */
+  .log { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; }
+  .log li { padding: 10px 0; border-bottom: 1px solid var(--grid); }
+  .log li:last-child { border-bottom: 0; }
+  .log .when { color: var(--ink-2); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .log .who { font-size: 13px; font-weight: 650; padding: 1px 7px; border-radius: 6px; background: var(--surface-2); margin-left: 6px; }
+  .log .what { display: block; }
+  .log .more { display: block; color: var(--ink-2); font-size: 15px; }
+
+  .sim { margin-top: 12px; }
+  .sim .row button[aria-pressed="true"] { background: var(--series); color: #fff; border-color: var(--series); }
+
+  .banner { display: none; background: var(--critical); color: #fff; border-radius: 12px; padding: 12px 16px; margin-bottom: 12px; font-weight: 600; }
+  .toast { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+           background: var(--ink); color: var(--page); padding: 12px 18px; border-radius: 12px; font-weight: 600;
+           max-width: min(90vw, 560px); display: none; z-index: 10; box-shadow: 0 6px 24px rgba(0,0,0,0.35); }
+
+  @media (max-width: 860px) {
+    .grid { grid-template-columns: 1fr; }
+    .controls { grid-template-columns: 1fr; }
+    .handsoff { position: sticky; top: 8px; z-index: 4; }
+    .controls { display: flex; flex-direction: column-reverse; }
+  }
+  @media (max-width: 520px) {
+    .modes { grid-template-columns: 1fr; }
+    .status .headline { font-size: 23px; }
+    .labels div { font-size: 0; } .labels b { font-size: 11px; }
+    .eq { grid-template-columns: repeat(3, 1fr); }
+  }
+  @media (forced-colors: active) {
+    .bar.off { background: repeating-linear-gradient(45deg, CanvasText 0 2px, Canvas 2px 6px); }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Sound Assistant</h1>
+    <span class="pill" id="x32-pill"><span class="dot"></span><span>X32</span></span>
+    <span class="pill" id="mic-pill">🎙 <span>Room mic</span></span>
+  </header>
+
+  <div class="banner" id="offline" role="alert">Lost contact with the assistant. Check that it's still running on the booth computer.</div>
+
+  <section class="card status" aria-live="polite">
+    <div class="icon" id="status-icon">…</div>
+    <div>
+      <div class="headline" id="status-text">Connecting…</div>
+      <div class="sub" id="status-sub"></div>
+    </div>
+  </section>
+
+  <section class="controls">
+    <div class="card modes" role="group" aria-label="Mode">
+      <button class="mode" data-mode="monitor" aria-pressed="false"><strong>Monitor</strong><span>Only listens. Never changes the board.</span></button>
+      <button class="mode" data-mode="suggest" aria-pressed="false"><strong>Suggest</strong><span>Proposes changes. You tap Approve.</span></button>
+      <button class="mode auto" data-mode="auto" aria-pressed="false"><strong>Auto</strong><span>Makes small changes itself, within limits.</span></button>
+    </div>
+    <button class="handsoff" id="handsoff">✋ Hands off</button>
+  </section>
+
+  <div class="grid">
+    <div class="col">
+      <section class="card">
+        <h2>Suggestions</h2>
+        <div id="suggestions"></div>
+      </section>
+
+      <section class="card">
+        <h2>Room balance</h2>
+        <div class="balance" id="balance"></div>
+        <div class="labels" id="balance-labels"></div>
+        <div class="legend">
+          <span><i style="background:var(--series)"></i>Within range</span>
+          <span><i style="background:var(--warning)"></i>⚠ Outside range</span>
+          <span><i style="background:var(--zone);border:1px solid var(--axis)"></i>OK zone</span>
+        </div>
+        <p class="hint">Above the line means too much of that sound, below means too little, compared with a balanced room.</p>
+        <details>
+          <summary>Show numbers</summary>
+          <table id="balance-table"></table>
+        </details>
+        <div class="tip" id="tip" role="tooltip"></div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="card">
+        <h2>Room level</h2>
+        <div class="bigline"><span class="big" id="level-db">–</span><span id="level-state" class="empty"></span></div>
+        <div class="meter" id="meter"><div class="tzone" id="meter-zone"></div><div class="fill" id="meter-fill"></div><div class="target" id="meter-target"></div></div>
+        <div class="scale"><span>−60</span><span>−45</span><span>−30</span><span>−15</span><span>0 dB</span></div>
+        <div class="row">
+          <button id="set-target">Use this level as the target</button>
+          <button id="clear-target">Stop managing level</button>
+        </div>
+        <p class="hint">Readings come from the room mic and aren't calibrated sound-pressure levels.</p>
+      </section>
+
+      <section class="card">
+        <h2>Mix on the X32</h2>
+        <div id="mix"></div>
+        <div class="row">
+          <button id="undo-all">↶ Undo all changes</button>
+          <button id="starting-point">Use current mix as starting point</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Activity</h2>
+        <ul class="log" id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <section class="card sim" id="sim" hidden>
+    <h2>Simulation: how the fake room sounds</h2>
+    <div class="row" id="sim-buttons"></div>
+    <p class="hint">Only shown when running with --simulate. Pick a problem and watch the assistant respond.</p>
+  </section>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+"use strict";
+const SHORT = {63: "Boom", 125: "Bass", 250: "Mud", 500: "Boxy", 1000: "Mids", 2000: "Harsh", 4000: "Presence", 8000: "Sizzle"};
+const RANGE = 12;          // the balance chart shows ±12 dB
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const hz = (h) => h >= 1000 ? `${+(h / 1000).toFixed(h % 1000 === 0 ? 0 : 1)} kHz` : `${Math.round(h)} Hz`;
+const db = (v, digits = 1) => v == null ? "–" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(digits)} dB`;
+let state = null;
+let lastRender = {};
+
+function changed(key, value) {
+  const json = JSON.stringify(value);
+  if (lastRender[key] === json) return false;
+  lastRender[key] = json;
+  return true;
+}
+
+function toast(message) {
+  const t = $("toast");
+  t.textContent = message;
+  t.style.display = "block";
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.style.display = "none"; }, 4000);
+}
+
+async function post(path, body = {}, retried = false) {
+  const headers = {"Content-Type": "application/json"};
+  const pin = localStorage.getItem("sound-assistant-pin");
+  if (pin) headers["X-PIN"] = pin;
+  try {
+    const res = await fetch(path, {method: "POST", headers, body: JSON.stringify(body)});
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 403 && !retried) {
+      const entered = prompt("Enter the PIN to make changes:");
+      if (entered) {
+        localStorage.setItem("sound-assistant-pin", entered);
+        return post(path, body, true);
+      }
+      return false;
+    }
+    if (!res.ok) { toast(data.error || "That didn't work."); return false; }
+    await refresh();
+    return true;
+  } catch (e) {
+    toast("Couldn't reach the assistant.");
+    return false;
+  }
+}
+
+/* ---------- status ---------- */
+function statusLook(s) {
+  const text = s.status || "";
+  if (/overload/i.test(text)) return {icon: "!", bg: "var(--critical)", fg: "#fff"};
+  if (/muted|look/i.test(text)) return {icon: "!", bg: "var(--warning)", fg: "var(--on-warning)"};
+  if (/suggestion/i.test(text)) return {icon: "!", bg: "var(--warning)", fg: "var(--on-warning)"};
+  if (/balanced/i.test(text)) return {icon: "✓", bg: "var(--good)", fg: "#fff"};
+  return {icon: "…", bg: "var(--surface-2)", fg: "var(--ink-2)"};
+}
+
+function renderStatus(s) {
+  const look = statusLook(s);
+  const icon = $("status-icon");
+  icon.textContent = look.icon; icon.style.background = look.bg; icon.style.color = look.fg;
+  $("status-text").textContent = s.status;
+  const modeText = {monitor: "Monitor mode: nothing on the board will change.",
+                    suggest: "Suggest mode: changes wait for your approval.",
+                    auto: "Auto mode: small changes are made automatically, within limits."}[s.mode];
+  $("status-sub").textContent = modeText;
+
+  const x = $("x32-pill");
+  x.querySelector(".dot").style.background = s.x32.connected ? "var(--good)" : "var(--critical)";
+  x.querySelector("span:last-child").textContent = s.x32.connected ? "X32 connected" : "X32 not connected";
+  $("mic-pill").querySelector("span").textContent = s.source || "No microphone";
+
+  document.querySelectorAll(".mode").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === s.mode)));
+}
+
+/* ---------- suggestions ---------- */
+function renderSuggestions(s) {
+  if (!changed("sugg", [s.suggestions, s.notices, s.mode])) return;
+  const box = $("suggestions");
+  const items = [];
+  for (const n of s.notices) {
+    const warn = n.severity === "warning";
+    items.push(`<div class="item"><div class="title">${warn ? '<span class="tag" style="background:var(--warning);color:var(--on-warning)">⚠ Warning</span>' : '<span class="tag" style="background:var(--surface);color:var(--ink-2)">ℹ Note</span>'}${esc(n.title)}</div><p class="detail">${esc(n.detail)}</p></div>`);
+  }
+  for (const g of s.suggestions) {
+    const canAct = s.mode !== "monitor";
+    items.push(`<div class="item"><div class="title">${esc(g.title)}</div><p class="detail">${esc(g.detail)}</p>
+      ${canAct ? `<div class="actions"><button class="approve" data-approve="${esc(g.id)}">✓ Approve ${esc(db(g.change_db))}</button><button class="dismiss" data-dismiss="${esc(g.id)}">Not now</button></div>` : ""}</div>`);
+  }
+  if (!items.length) {
+    box.innerHTML = `<p class="empty">${s.status === "Sounds balanced" ? "Nothing to change. The room sounds balanced." : "No suggestions right now."}</p>`;
+    return;
+  }
+  box.innerHTML = items.join("") + (s.mode === "monitor" && s.suggestions.length
+    ? '<p class="hint">Switch to Suggest to act on these.</p>' : "");
+}
+
+/* ---------- balance chart ---------- */
+function renderBalance(s) {
+  if (!changed("bal", [s.bands, s.band_tolerance_db])) return;
+  const tol = s.band_tolerance_db;
+  const pct = (v) => 50 - (Math.max(-RANGE, Math.min(RANGE, v)) / RANGE) * 50;
+  const axis = `<div class="axis">${[12, 6, 0, -6, -12].map((v) => `<span style="top:${pct(v)}%">${v > 0 ? "+" + v : v}</span>`).join("")}</div>`;
+  const cols = s.bands.map((b) => {
+    const d = b.deviation_db;
+    const grid = [6, -6].map((v) => `<div class="gl" style="top:${pct(v)}%"></div>`).join("");
+    const zone = `<div class="zone" style="top:${pct(tol)}%;bottom:${100 - pct(-tol)}%"></div>`;
+    let bar = "", val = "";
+    if (d != null) {
+      const off = Math.abs(d) > tol;
+      const top = d >= 0 ? pct(d) : 50, bottom = d >= 0 ? 50 : pct(d);
+      bar = `<div class="bar ${d >= 0 ? "up" : "down"} ${off ? "off" : ""}" style="top:${top}%;height:${Math.max(0.5, bottom - top)}%"></div>`;
+      if (off) val = `<div class="val" style="${d >= 0 ? `top:calc(${pct(d)}% - 20px)` : `top:calc(${pct(d)}% + 4px)`}">${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(0)}</div>`;
+    }
+    const tip = d == null ? `${SHORT[b.hz]} (${hz(b.hz)}): listening…`
+      : `${SHORT[b.hz]} (${hz(b.hz)}): ${b.name}. ${db(d)} ${d >= 0 ? "above" : "below"} target. ${Math.abs(d) > tol ? "⚠ Outside range." : "Within range."}`;
+    return `<div class="bar-col" tabindex="0" data-tip="${esc(tip)}">${zone}${grid}<div class="mid"></div>${bar}${val}</div>`;
+  });
+  $("balance").innerHTML = axis + cols.join("");
+  $("balance-labels").innerHTML = "<div></div>" + s.bands.map((b) => `<div><b>${SHORT[b.hz]}</b>${hz(b.hz)}</div>`).join("");
+  $("balance-table").innerHTML = `<thead><tr><th>Sound</th><th class="num">Band</th><th class="num">Level</th><th class="num">vs target</th></tr></thead><tbody>` +
+    s.bands.map((b) => `<tr><td>${esc(b.name)}</td><td class="num">${hz(b.hz)}</td><td class="num">${db(b.db)}</td><td class="num">${b.deviation_db == null ? "–" : (Math.abs(b.deviation_db) > tol ? "⚠ " : "") + db(b.deviation_db)}</td></tr>`).join("") + "</tbody>";
+}
+
+function setupTips() {
+  const tip = $("tip");
+  const host = tip.parentElement;
+  const show = (el) => {
+    tip.textContent = el.dataset.tip;
+    tip.style.display = "block";
+    const r = el.getBoundingClientRect(), h = host.getBoundingClientRect();
+    let left = r.left - h.left + r.width / 2 - tip.offsetWidth / 2;
+    left = Math.max(8, Math.min(left, h.width - tip.offsetWidth - 8));
+    tip.style.left = left + "px";
+    tip.style.top = (r.top - h.top - tip.offsetHeight - 8) + "px";
+  };
+  const hide = () => { tip.style.display = "none"; };
+  const balance = $("balance");
+  balance.addEventListener("pointerover", (e) => { const c = e.target.closest(".bar-col"); if (c) show(c); });
+  balance.addEventListener("pointerleave", hide);
+  balance.addEventListener("focusin", (e) => { const c = e.target.closest(".bar-col"); if (c) show(c); });
+  balance.addEventListener("focusout", hide);
+  balance.addEventListener("click", (e) => { const c = e.target.closest(".bar-col"); if (c) show(c); });
+}
+
+/* ---------- level ---------- */
+function renderLevel(s) {
+  const pos = (v) => Math.max(0, Math.min(100, ((v + 60) / 60) * 100));
+  const lvl = s.level;
+  $("level-db").textContent = lvl ? db(lvl.db) : "–";
+  const st = $("level-state");
+  const target = s.target_level_db, tol = s.level_tolerance_db;
+  if (!lvl) { st.textContent = "Listening…"; }
+  else if (lvl.clipping) { st.innerHTML = '<span class="tag" style="background:var(--critical);color:#fff">⚠ Mic overloading</span>'; }
+  else if (target == null) { st.textContent = "No level target set"; }
+  else if (lvl.db > target + tol) { st.innerHTML = `<span class="tag" style="background:var(--warning);color:var(--on-warning)">▲ Too loud</span> target ${esc(db(target))}`; }
+  else if (lvl.db < target - tol) { st.innerHTML = `<span class="tag" style="background:var(--warning);color:var(--on-warning)">▼ Too quiet</span> target ${esc(db(target))}`; }
+  else { st.innerHTML = `<span style="color:var(--good-ink);font-weight:650">✓ On target</span> (${esc(db(target))})`; }
+  $("meter-fill").style.width = lvl ? pos(lvl.db) + "%" : "0";
+  const t = $("meter-target"), z = $("meter-zone");
+  t.style.display = z.style.display = target == null ? "none" : "block";
+  if (target != null) {
+    t.style.left = `calc(${pos(target)}% - 1px)`;
+    z.style.left = pos(target - tol) + "%";
+    z.style.width = (pos(target + tol) - pos(target - tol)) + "%";
+  }
+  $("clear-target").disabled = target == null;
+}
+
+/* ---------- mix ---------- */
+function renderMix(s) {
+  if (!changed("mix", s.mix)) return;
+  const parts = [];
+  for (const key of ["main", "stream"]) {
+    const m = s.mix[key];
+    if (!m) { parts.push(`<div class="mix"><div class="name">${key === "main" ? "Main (room)" : "Stream"}</div><p class="empty">Waiting for the X32…</p></div>`); continue; }
+    const ch = (v) => Math.abs(v) >= 0.25 ? ` <span class="changed">(${db(v)})</span>` : "";
+    const eq = m.eq.map((b) => `<div title="EQ band ${b.band}">${hz(b.hz)}<b>${db(b.gain_db)}</b>${Math.abs(b.change_db) >= 0.25 ? `<span class="changed">(${db(b.change_db)})</span>` : "&nbsp;"}</div>`).join("");
+    parts.push(`<div class="mix"><div class="name"><span>${esc(m.label)}${m.on ? "" : ' <span class="tag" style="background:var(--warning);color:var(--on-warning)">Muted</span>'}</span>
+      <span class="fader">Fader ${db(m.fader_db)}${ch(m.fader_change_db)}</span></div>
+      <div class="eq">${eq}</div>${m.eq_on ? "" : '<p class="hint">EQ is switched off on the console.</p>'}</div>`);
+  }
+  parts.push('<p class="hint">Numbers in (brackets) show how far a control has moved from the starting point, by the assistant or a person.</p>');
+  $("mix").innerHTML = parts.join("");
+}
+
+/* ---------- activity ---------- */
+function renderLog(s) {
+  if (!changed("log", s.log)) return;
+  if (!s.log.length) { $("log").innerHTML = '<li class="empty">Nothing yet.</li>'; return; }
+  $("log").innerHTML = s.log.map((e) => {
+    const when = new Date(e.time * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit", second: "2-digit"});
+    const move = e.from_db != null && e.to_db != null ? ` ${db(e.from_db)} → ${db(e.to_db)}` : "";
+    return `<li><span class="when">${when}</span><span class="who">${esc(e.by)}</span>
+      <span class="what">${esc(e.title)}${e.control && !e.title.includes(e.control) ? ": " + esc(e.control) : ""}${esc(move)}</span>
+      ${e.detail ? `<span class="more">${esc(e.detail)}</span>` : ""}</li>`;
+  }).join("");
+}
+
+/* ---------- simulation ---------- */
+function renderSim(s) {
+  const box = $("sim");
+  if (!s.simulation) { box.hidden = true; return; }
+  box.hidden = false;
+  if (!changed("sim", s.simulation)) return;
+  $("sim-buttons").innerHTML = s.simulation.profiles.map((p) =>
+    `<button data-room="${esc(p)}" aria-pressed="${p === s.simulation.profile}">${esc(p[0].toUpperCase() + p.slice(1))}</button>`).join("");
+}
+
+function render(s) {
+  renderStatus(s); renderSuggestions(s); renderBalance(s); renderLevel(s); renderMix(s); renderLog(s); renderSim(s);
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("/api/state", {cache: "no-store"});
+    if (!res.ok) throw new Error(res.status);
+    state = await res.json();
+    $("offline").style.display = "none";
+    render(state);
+  } catch (e) {
+    $("offline").style.display = "block";
+  }
+}
+
+/* ---------- buttons ---------- */
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("button");
+  if (!t) return;
+  if (t.dataset.mode) {
+    if (t.dataset.mode === "auto" && state && state.mode !== "auto") {
+      const l = state.limits;
+      if (!confirm(`Let the assistant change the Main mix by itself?\n\nIt moves at most ${l.max_eq_cut_step_db} dB at a time, at most ${l.max_eq_change_db} dB in total on any EQ band and ${l.max_fader_change_db} dB on the fader, and leaves alone anything a person changes.\n\nHands off stops it at any time.`)) return;
+    }
+    return post("/api/mode", {mode: t.dataset.mode});
+  }
+  if (t.id === "handsoff") return post("/api/hands-off");
+  if (t.dataset.approve) return post(`/api/suggestions/${t.dataset.approve}/approve`);
+  if (t.dataset.dismiss) return post(`/api/suggestions/${t.dataset.dismiss}/dismiss`);
+  if (t.id === "set-target") return post("/api/level-target", {action: "set"});
+  if (t.id === "clear-target") return post("/api/level-target", {action: "clear"});
+  if (t.id === "undo-all") {
+    if (confirm("Put every control the assistant manages back to the starting point, and switch to Monitor?")) return post("/api/undo-all");
+    return;
+  }
+  if (t.id === "starting-point") {
+    if (confirm("Use the mix as it is now as the new starting point? Limits will be measured from here.")) return post("/api/starting-point");
+    return;
+  }
+  if (t.dataset.room) return post("/api/room", {profile: t.dataset.room});
+});
+
+setupTips();
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>
