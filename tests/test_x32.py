@@ -70,3 +70,17 @@ def test_targets():
         stream_target(7)
     with pytest.raises(ValueError):
         main_target().eq(7, "g")
+
+
+def test_stays_connected_while_nothing_changes(console, monkeypatch):
+    """The X32 never answers /xremote, so a quiet console must still count as connected."""
+    import mixer.x32 as x32
+    monkeypatch.setattr(x32, "XREMOTE_INTERVAL_S", 0.2)
+    monkeypatch.setattr(x32, "CONNECTION_TIMEOUT_S", 0.5)
+    with x32.X32Client(console.host, console.port) as quiet:
+        seen = []
+        quiet.add_listener(lambda address, args: seen.append(address))
+        import time
+        time.sleep(1.5)
+        assert quiet.connected
+        assert seen == []  # keep-alive replies are not reported as changes

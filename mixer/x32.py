@@ -133,6 +133,9 @@ class X32Client:
         while not self._stop.is_set():
             try:
                 self._send("/xremote")
+                # /xremote gets no reply, so also ask for /status: its answer is
+                # how we know the console is still there when nothing is changing.
+                self._send("/status")
             except OSError as error:
                 log.warning("Could not reach the X32: %s", error)
             self._stop.wait(XREMOTE_INTERVAL_S)
@@ -163,6 +166,8 @@ class X32Client:
         if waiter:
             waiter.set()
             return  # a reply to our own query, not a change made elsewhere
+        if message.address in ("/status", "/info"):
+            return  # keep-alive replies, not changes
         for listener in listeners:
             try:
                 listener(message.address, message.args)
