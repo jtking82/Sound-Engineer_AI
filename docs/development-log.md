@@ -73,3 +73,42 @@ The displayed values are relative raw FFT levels. They are not calibrated dB SPL
 5. Add visualization.
 6. Later integrate the UMIK-1 measurement microphone and investigate calibration.
 7. Begin read-only X32 OSC communication after the audio-analysis foundation is established.
+
+## Second milestone: live mix assistant with dashboard
+
+**Status:** Working against the simulated X32 and a fake room; not yet tested on the real console
+**Branch:** `feature/live-dashboard`
+
+### Goal
+
+Listen to the room through a microphone, compare the sound with a balanced room, and help keep the house mix balanced on the X32 Compact, so the operator can focus on the stream mix. Volunteers use it from an iPad, phone or laptop browser, with three modes: Monitor, Suggest (a person approves each change) and Auto (small automatic changes within limits).
+
+### Design decisions
+
+- **Booth computer plus browser.** The Python program runs on the Linux Mint machine (or a Mac) and serves a web dashboard. iPads can't run the Python code, but any browser on the network can open the dashboard, so Windows works too.
+- **Direct OSC connection to the X32.** The X32 accepts several network clients at once, so the X32-Mix iPad app keeps working, and each sees the other's changes. The client renews `/xremote` every 8 seconds to hear changes made elsewhere. It also asks for `/status`, because the X32 doesn't answer `/xremote`, and without a reply a quiet console would look disconnected.
+- **Stream mix as a matrix.** The stream reaches OBS through an X32 matrix (Matrix 1 by default, `--stream-matrix` to change it). It's shown on the dashboard but not yet adjusted: the room mic hears the PA and the room, not the stream, so stream adjustments need the X32's own meters. YouTube's API reports stream health but can't read or change audio.
+- **Only gain on existing EQ bands.** The assistant changes the Main fader and the gain of the Main EQ bands, picking the band nearest the problem. It never changes frequencies, Q, band types, channels, preamp gain, phantom power or routing.
+- **People win.** A change made on the desk or the iPad becomes the new starting point for that control, and the assistant leaves the control alone for 2 minutes.
+
+### What was built
+
+- `mixer/`: OSC codec, X32 value conversions (the four-segment fader curve, EQ gain, frequency and Q scales), the X32 client and a simulated X32 Compact.
+- `audio/bands.py`: level, peak, clipping and octave-band analysis. A full-scale 1 kHz sine reads −3.0 dB in the 1 kHz band, as expected for an RMS measurement.
+- `audio/capture.py`: continuous capture from a microphone chosen by name or number (no more hardcoded `device=0`).
+- `audio/synthetic.py`: a fake room (balanced, muddy, harsh, boomy, thin, loud, clipping, silent) that follows the simulated console's Main fader and EQ.
+- `ai/advisor.py` and `ai/engine.py`: the suggestion rules, safety limits, modes, Hands off, undo and change log.
+- `app/`: the command line, web server (with an optional PIN) and dashboard.
+
+### Results
+
+- 77 automated tests pass, covering the OSC codec, conversions, client and simulator (including iPad-style changes in both directions), audio analysis, every safety rule and the web API.
+- End-to-end run with `--simulate`: a muddy room produced a suggestion to cut 250 Hz by 1.5 dB. After it was approved, Auto mode made one more 1.5 dB cut 10 seconds later, then reported "Sounds balanced" and stopped. Hands off returned to Monitor.
+
+### Next development steps
+
+1. Connect to the real X32 Compact in Monitor mode and check that fader and EQ readings match the console.
+2. Try live capture with the built-in mic, then the UMIK-1, including its calibration file.
+3. Read the X32's meters so the stream matrix can be balanced too.
+4. Add feedback detection (narrow, growing peaks).
+5. Tune the target curve and limits during a rehearsal before using Suggest or Auto in a service.
