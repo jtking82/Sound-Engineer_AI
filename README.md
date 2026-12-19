@@ -61,6 +61,20 @@ All of these can also be changed in Settings on the page. On Linux the microphon
 
 Everything the app does is also written, one line per event, to `logs/changes.jsonl` while it runs.
 
+## Order of service from Planning Center
+
+The Dashboard shows the order of service above the practice-room buttons: the previous item, the current one (large) and the next one, with the song key (for example `C → D` when it changes). Scroll it to look ahead; it glides back to the current item after 3 seconds. In practice mode (`./start.sh demo`) it shows a made-up plan, so nothing needs to be set up to try it.
+
+The app only **reads** the plan. It never reads people, rosters or assignments, and never writes to Planning Center.
+
+To connect it for real, on the booth computer only:
+
+1. Sign in to Planning Center and create a Personal Access Token at <https://api.planningcenteronline.com/oauth/applications>. You get an Application ID and a Secret.
+2. Copy `.env.example` to `.env` and fill in `PCO_APP_ID` and `PCO_SECRET`. Set `PCO_SERVICE_TYPE` if your service type is not named `Weekend Experience`.
+3. Run `./start.sh`. The line under the order says what it is doing: "Following Services LIVE", "Manual — use Prev / Next", or "Offline — showing plan saved at ...".
+
+`.env` and the saved copy of the plan in `data/` are git-ignored, and a test fails if either could ever be committed. Never paste the ID or Secret into chat, an issue or a commit. If one leaks, delete the token on the Planning Center page above and make a new one.
+
 ## Target environment
 
 Development is currently taking place on Linux Mint using Python.

@@ -123,3 +123,9 @@ An earlier, smaller version of the same app existed on GitHub as `feature/live-d
 - `pyproject.toml` so `pytest` works from the project folder.
 
 Its keep-alive fix (ask the console for `/status` so a quiet console still looks connected) was not needed: this version already sends `/info` every 8 seconds and the console answers it. The old tip was kept as the branch `archive/live-dashboard-v1` before `feature/live-dashboard` was replaced; it can be deleted once nothing more is needed from it.
+
+### Order of service on the Dashboard
+
+Brought the read-only Planning Center code from `feature/service-order-display` into the booth app instead of running a second server: `planning_center/` (client, parsing, offline cache), `app/service_state.py`, `app/service_sync.py` and `app/service_demo.py`, plus `app/pco_settings.py` for `.env`. The panel is `app/static/service.js` and `service.css`; endpoints are `GET /api/service` and `POST /api/service_step` (Previous/Next, refused while following Services LIVE, no PIN needed because it only moves a marker on the screens). The practice-room buttons moved below it. Added `httpx` to the requirements.
+
+Checked read-only against the real Planning Center: the next plan's headers, items, songs and keys parse as the code expects. Not yet checked: Services LIVE, which needs the booth computer's own token.

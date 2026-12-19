@@ -163,7 +163,9 @@ def main(argv: list[str] | None = None) -> int:
         settings = settings_store.load()
         source = MicSource(device=settings.mic_device)
         log_file = Path(__file__).resolve().parent.parent / "logs" / "changes.jsonl"
-        engine = Engine(settings, source, change_log=log_file)
+        from app.pco_settings import load_pco_settings
+
+        engine = Engine(settings, source, change_log=log_file, pco=load_pco_settings())
 
     port = args.port or settings.port
     try:

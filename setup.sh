@@ -41,6 +41,26 @@ if [ ${#args[@]} -gt 0 ]; then
     echo "That answer was not accepted. Run ./setup.sh again."; exit 1; }
 fi
 
+# Planning Center (optional). The login is typed hidden and saved only in the local .env file.
+if [ ! -f .env ]; then
+  echo
+  read -r -p "Connect Planning Center now? (y/N): " answer
+  if [ "$answer" = "y" ] || [ "$answer" = "Y" ]; then
+    echo "Create a Personal Access Token at https://api.planningcenteronline.com/oauth/applications"
+    read -r -s -p "Application ID (hidden): " pco_id; echo
+    read -r -s -p "Secret (hidden): " pco_secret; echo
+    read -r -p "Service type name (blank = Weekend Experience): " pco_type
+    if [ -n "$pco_id" ] && [ -n "$pco_secret" ]; then
+      ( umask 177; printf 'PCO_APP_ID=%s\nPCO_SECRET=%s\nPCO_SERVICE_TYPE=%s\n' \
+          "$pco_id" "$pco_secret" "${pco_type:-Weekend Experience}" > .env )
+      echo "Saved to .env on this computer only. It is never uploaded."
+    else
+      echo "Skipped: both the ID and the Secret are needed. Run ./setup.sh again, or copy .env.example to .env."
+    fi
+    unset pco_id pco_secret
+  fi
+fi
+
 echo
 echo "Setup complete. Start the app with:   ./start.sh"
 echo "Or practise without the board with:   ./start.sh demo"

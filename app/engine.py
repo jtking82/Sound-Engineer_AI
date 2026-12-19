@@ -23,6 +23,10 @@ from typing import Callable, Optional
 from ai.advisor import TOO_LITTLE, TOO_MUCH, Advisor, Suggestion, hz_text
 from ai.safety import Limits, Origin, Plan, SafetyGuard
 from app.channel_bank import ChannelBank
+from app.pco_settings import PcoSettings
+from app.service_demo import demo_order
+from app.service_state import NOT_SET_UP_TEXT, ServiceState
+from app.service_sync import ServiceSync
 from app.settings import MODES, Settings
 from audio.bands import BandAnalyzer, LevelFrame
 from mixer.x32_client import X32_PORT, X32Client
@@ -74,8 +78,12 @@ class Engine:
         clock: Callable[[], float] = time.monotonic,
         advisor_overrides: Optional[dict] = None,
         change_log: Optional[Path] = None,
+        pco: Optional[PcoSettings] = None,
     ) -> None:
         self.settings = settings
+        self._pco = pco
+        self._pco_client = None
+        self.service = ServiceState()
         self._change_log = change_log
         self._advisor_overrides = advisor_overrides or {}
         self.source = source
@@ -115,6 +123,7 @@ class Engine:
     def start(self) -> None:
         self._stop.clear()
         self._connect_console()
+        self._start_service_order()
         self.source.start(self._on_audio)
         for target in (self._tick_loop, self._poll_loop):
             thread = threading.Thread(target=target, daemon=True)
@@ -128,6 +137,30 @@ class Engine:
         self._threads.clear()
         self.source.stop()
         self._close_console()
+        if self._pco_client is not None:
+            self._pco_client.close()
+            self._pco_client = None
+
+    def _start_service_order(self) -> None:
+        """Show the order of service: a made-up plan in practice mode, otherwise Planning Center.
+
+        Planning Center is only ever read. If it is missing, wrong or unreachable the rest of
+        the app carries on and the panel says so in plain words."""
+        if self.simulated:
+            self.service.set_order(demo_order())
+            return
+        if self._pco is None:
+            self.service.set_problem(NOT_SET_UP_TEXT)
+            return
+        client = None
+        if self._pco.configured:
+            from planning_center.client import PlanningCenterClient
+
+            client = self._pco_client = PlanningCenterClient(self._pco.app_id, self._pco.secret)
+        sync = ServiceSync(client, self.service, self._pco.cache_path, self._pco.service_type)
+        thread = threading.Thread(target=sync.run_forever, args=(self._stop,), daemon=True)
+        thread.start()
+        self._threads.append(thread)
 
     def _close_console(self) -> None:
         if self.meters is not None:

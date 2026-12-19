@@ -148,6 +148,8 @@ class DashboardServer:
             return body.get("mode") in ("monitor", "suggest")
         if action == "gain_unlock":  # locking the preamp gain again is always safe
             return body.get("on") is False
+        if action == "service_step":  # only moves the place marker on the screens
+            return True
         return False
 
     # ------------------------------------------------------------------ actions
@@ -215,6 +217,13 @@ class DashboardServer:
             return bank.unlock_gain(body.get("on") is True)
         if action == "rta_source":
             return bank.set_rta_source(str(body.get("source", "")))
+        if action == "service_step":
+            step = body.get("step")
+            if isinstance(step, bool) or step not in (-1, 1):
+                return False, "Choose previous or next."
+            if not e.service.move(step):
+                return False, "Previous and Next are off while following Services LIVE."
+            return True, ""
         if action == "rta_pos":
             return bank.set_rta_position(body.get("post") is True)
         return False, "Unknown action."
@@ -290,6 +299,8 @@ class _Handler(BaseHTTPRequestHandler):
                 if key == "n" and value.isdigit() and 1 <= int(value) <= 32:
                     selected = int(value)
             return self._json(200, self.api.engine.channels.snapshot(selected))
+        if path == "/api/service":
+            return self._json(200, self.api.engine.service.snapshot())
         if path == "/api/live":
             return self._json(200, self.api.engine.channels.live())
         if path == "/api/devices":

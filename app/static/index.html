@@ -7,6 +7,7 @@
   <title>Sound booth</title>
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/mixer.css">
+  <link rel="stylesheet" href="/static/service.css">
 </head>
 <body>
   <div id="lost" class="banner bad" role="alert" hidden>Lost contact with the app. Trying again.</div>
@@ -63,6 +64,18 @@
         <h2>Changed by the app</h2>
         <ul id="undo-list" class="plain"></ul>
         <button id="btn-revert" type="button">Put everything back</button>
+      </div>
+
+      <div id="service" class="service" aria-labelledby="h-service">
+        <h2 id="h-service">Order of service</h2>
+        <p id="svc-meta" class="svc-meta"></p>
+        <div id="svc-list" class="svc-window" role="list" tabindex="0"
+             aria-label="Order of service. Scroll to look ahead. It returns to the current item after 3 seconds."></div>
+        <p id="svc-status" class="svc-status" data-level="manual" aria-live="polite"><i class="dot"></i><span id="svc-status-text">Loading the plan</span></p>
+        <div class="svc-buttons">
+          <button id="svc-prev" type="button" disabled>Previous</button>
+          <button id="svc-next" type="button" disabled>Next</button>
+        </div>
       </div>
 
       <div id="sim" class="sim" hidden>
@@ -206,5 +219,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="/static/app.js"></script>
   <script src="/static/mixer.js"></script>
+  <script src="/static/service.js"></script>
 </body>
 </html>
