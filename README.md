@@ -26,6 +26,20 @@ The app runs on a computer in the booth (Linux, Mac or Windows) and serves a web
 
 ## Running it
 
+### The easy way (booth computer)
+
+A printable step-by-step guide for volunteers is in [`docs/Sound-Assistant-Startup-Guide.pdf`](docs/Sound-Assistant-Startup-Guide.pdf). In short:
+
+```bash
+./setup.sh        # once per computer: installs everything and saves the X32 address, PIN and mic
+./start.sh        # every Sunday
+./start.sh demo   # practise with a pretend X32 and room
+```
+
+Start the X32 first, then the booth computer, then open the address it prints on the iPad. Run this only on the church's private network, and set a PIN so only people who know it can change anything.
+
+### By hand
+
 ```bash
 pip install -r requirements.txt
 python -m app.main --simulate    # practice room: pretend X32 and pretend room, no hardware needed
@@ -34,7 +48,18 @@ python -m app.main --devices     # list audio devices
 pip install -r requirements-dev.txt && python -m pytest    # run the tests
 ```
 
-The app prints two addresses. Open the second one on the iPad. Enter the X32's address under Settings (on the console: Setup, Network). Set a PIN in Settings so only people who know it can change anything. Run this only on the church's private network.
+| Option (saved, so only needed once) | What it does |
+| --- | --- |
+| `--x32 ADDRESS` | The X32's IP address (on the console: Setup, Network). |
+| `--mic NAME_OR_NUMBER` | The room microphone, by part of its name or its number. |
+| `--pin PIN` | PIN needed to make changes from the page (at least 4 characters). |
+| `--stream-matrix N` | The X32 matrix that feeds OBS, 1 to 6. |
+| `--save-settings` | Save the options above and exit. |
+| `--port PORT` | Page port (default 8080). |
+
+All of these can also be changed in Settings on the page. On Linux the microphone needs PortAudio: `sudo apt install libportaudio2`.
+
+Everything the app does is also written, one line per event, to `logs/changes.jsonl` while it runs.
 
 ## Target environment
 
@@ -120,15 +145,16 @@ Sound-Engineer_AI/
 ├── ai/         advisor.py, safety.py
 ├── mixer/      x32_client.py, x32_values.py, x32_channels.py, x32_meters.py, x32_simulator.py
 ├── tests/
-├── docs/development-log.md
-└── requirements.txt
+├── docs/       development-log.md, Sound-Assistant-Startup-Guide.pdf (source: startup-guide.html)
+├── setup.sh, start.sh
+└── requirements.txt, requirements-dev.txt
 ```
 
 ## Safety and design principles
 
 1. **Nothing happens by surprise.** Watch only listens. Suggest changes only what you tap. Auto is never remembered between sessions: the app always starts in Suggest.
 2. **Hard limits.** Automatic steps are 1 dB. Automatic EQ cuts are limited to 4 dB and boosts to 2 dB. Automatic volume changes are limited to 6 dB down and 2 dB up. Faders can never be raised above +5 dB from the page. At most 12 automatic changes in 10 minutes.
-3. **People win.** Touching any control on the main or stream mix pauses automatic changes to that mix for a minute. **Hands off** stops every change, from every screen, at once.
+3. **People win.** Touching any control on the main or stream mix pauses automatic changes to that mix for a minute. Auto also does nothing while Main is muted. **Hands off** stops every change, from every screen, at once.
 4. **Critical controls are fenced.** Preamp gain is locked until someone unlocks it (it needs the PIN if one is set), moves only in 1 to 3 dB steps, never more than 12 dB from where it started, and locks again after 5 minutes. Phantom power and routing are not offered at all. Inputs routed from a card or USB get no gain control.
 5. **Everything is logged** in plain words, and automatic changes can be undone in one tap.
 6. **Test outside live services.** Everything is developed against a simulated console. See the limitations below before using it on a real one.

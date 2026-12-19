@@ -112,3 +112,14 @@ RTA layout and whether it needs the RTA screen open, the gain-reduction scale, t
 1. Run against the real X32 with Hands off on and compare each value with the console's screen.
 2. Add gate and low-cut controls to the Mixer.
 3. Calibrate the UMIK-1 and tune the target curve in the room.
+
+### Merged from the first version of the dashboard
+
+An earlier, smaller version of the same app existed on GitHub as `feature/live-dashboard`. It was compared with this one. This version already did everything it did, and the console value conversions were identical in both (the old version's scale tests pass unchanged against this one). What was kept from it:
+
+- `setup.sh` and `start.sh`, and the printable startup guide (rewritten for the current screens, with the source in `docs/startup-guide.html`).
+- A record of every event in `logs/changes.jsonl`.
+- No automatic changes while Main is muted.
+- `pyproject.toml` so `pytest` works from the project folder.
+
+Its keep-alive fix (ask the console for `/status` so a quiet console still looks connected) was not needed: this version already sends `/info` every 8 seconds and the console answers it. The old tip was kept as the branch `archive/live-dashboard-v1` before `feature/live-dashboard` was replaced; it can be deleted once nothing more is needed from it.

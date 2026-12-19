@@ -4,6 +4,10 @@
     python -m app.main --simulate       Practice room: fake X32 and fake room, no hardware needed
     python -m app.main --devices        List audio devices and exit
 
+Setup options (they are saved, so they only need giving once):
+    --x32 ADDRESS   --mic NAME_OR_NUMBER   --pin PIN   --stream-matrix N
+    --save-settings   save the options above and exit (used by setup.sh)
+
 Then open the address it prints in a browser (an iPad works well).
 """
 
@@ -48,6 +52,54 @@ def show_audio_devices() -> None:
     print("\nSystem inspection complete.")
 
 
+def find_microphone(spec: str) -> int | None:
+    """A microphone by number, or by part of its name. Returns its device number."""
+    spec = spec.strip()
+    if not spec:
+        return None
+    from audio.sources import list_input_devices
+
+    devices = list_input_devices()
+    if spec.isdigit():
+        if int(spec) in {d["index"] for d in devices}:
+            return int(spec)
+        raise ValueError(f"No microphone is number {spec}. Run with --devices to see the list.")
+    matches = [d for d in devices if spec.lower() in d["name"].lower()]
+    if not matches:
+        raise ValueError(f"No microphone has {spec!r} in its name. Run with --devices to see the list.")
+    return matches[0]["index"]
+
+
+def apply_setup_options(args, parser) -> bool:
+    """Save the setup options given on the command line. Returns False if one was refused."""
+    from app import settings as settings_store
+
+    current = settings_store.load()
+    data = current.to_dict()
+    try:
+        if args.x32 is not None:
+            data["x32_host"] = args.x32
+        if args.pin is not None:
+            if args.pin and len(args.pin) < 4:
+                raise ValueError("The PIN needs at least 4 characters.")
+            data["access_pin"] = args.pin
+        if args.stream_matrix is not None:
+            if not 1 <= args.stream_matrix <= 6:
+                raise ValueError("The stream matrix must be 1 to 6.")
+            data["stream_matrix"] = args.stream_matrix
+        if args.mic is not None:
+            data["mic_device"] = find_microphone(args.mic)
+    except ValueError as error:
+        print(f"Could not save the settings: {error}", file=sys.stderr)
+        return False
+    except Exception as error:  # the audio library is missing or cannot list devices
+        print(f"Could not look up the microphone: {error}", file=sys.stderr)
+        return False
+    settings_store.save(settings_store.Settings.from_dict(data))
+    print(f"Saved settings to {settings_store.config_path()}")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.main", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -59,6 +111,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, help="web page port (default from settings, 8080)")
     parser.add_argument("--host", default="0.0.0.0",
                         help="network address to listen on (default: all, so an iPad can connect)")
+    parser.add_argument("--x32", metavar="ADDRESS", help="the X32's IP address (saved)")
+    parser.add_argument("--mic", metavar="NAME_OR_NUMBER",
+                        help="the room microphone, by part of its name or its number (saved)")
+    parser.add_argument("--pin", metavar="PIN", help="PIN needed to make changes from the page (saved)")
+    parser.add_argument("--stream-matrix", type=int, metavar="N", help="the matrix that feeds OBS, 1 to 6 (saved)")
+    parser.add_argument("--save-settings", action="store_true", help="save the options above and exit")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -68,6 +126,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.devices:
         show_audio_devices()
         return 0
+
+    if not args.simulate and any(v is not None for v in (args.x32, args.mic, args.pin, args.stream_matrix)):
+        if not apply_setup_options(args, parser):
+            return 1
+        if args.save_settings:
+            return 0
+    elif args.save_settings:
+        parser.error("--save-settings needs at least one of --x32, --mic, --pin, --stream-matrix")
 
     from app import settings as settings_store
     from app.engine import Engine
@@ -96,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
 
         settings = settings_store.load()
         source = MicSource(device=settings.mic_device)
-        engine = Engine(settings, source)
+        log_file = Path(__file__).resolve().parent.parent / "logs" / "changes.jsonl"
+        engine = Engine(settings, source, change_log=log_file)
 
     port = args.port or settings.port
     try:

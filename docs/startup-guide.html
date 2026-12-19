@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sound booth startup guide</title>
+<style>
+@page { size: Letter; margin: 0.7in 0.75in; }
+body { font: 11pt/1.45 "Helvetica Neue", Arial, sans-serif; color: #161c23; }
+h1 { font-size: 22pt; margin: 0 0 2pt; } h2 { font-size: 14pt; margin: 20pt 0 6pt; border-bottom: 1.5pt solid #161c23; padding-bottom: 3pt; }
+h3 { font-size: 11.5pt; margin: 12pt 0 3pt; } p { margin: 4pt 0; } .sub { color: #55616f; margin-bottom: 12pt; }
+code, pre { font-family: "DejaVu Sans Mono", Menlo, monospace; font-size: 9.5pt; }
+pre { background: #eef1f4; padding: 8pt 10pt; border-radius: 4pt; margin: 6pt 0; white-space: pre-wrap; }
+table { border-collapse: collapse; width: 100%; margin: 6pt 0; } td, th { border: 1pt solid #cfd6de; padding: 5pt 7pt; vertical-align: top; text-align: left; }
+th { background: #eef1f4; } .order { display: flex; gap: 10pt; margin: 10pt 0; } .order div { flex: 1; border: 1.5pt solid #161c23; border-radius: 6pt; padding: 8pt; }
+.order b { display: block; font-size: 12pt; margin-bottom: 2pt; } .note { background: #fff4d6; border-left: 4pt solid #c58a00; padding: 6pt 9pt; margin: 8pt 0; }
+.break { page-break-before: always; } li { margin: 2pt 0; } tr { page-break-inside: avoid; }
+</style></head><body>
+
+<h1>Sound booth</h1>
+<p class="sub">Startup guide for the X32 Compact, the booth computer and the iPad</p>
+
+<h2>Start things in this order</h2>
+<div class="order">
+  <div><b>1. X32 Compact</b>Turn it on and let it finish starting up.</div>
+  <div><b>2. Booth computer</b>Plug in the room microphone, then run <code>./start.sh</code></div>
+  <div><b>3. iPad</b>Open Safari and go to the address the computer shows.</div>
+</div>
+<p>To shut down, go in the reverse order: iPad, then booth computer, then X32.</p>
+
+<h3>Every Sunday: the only commands you type</h3>
+<p>On the booth computer, open Terminal and type these two lines, pressing Enter after each:</p>
+<pre>cd ~/Sound-Engineer_AI
+./start.sh</pre>
+<p>Leave the Terminal window open while the app runs. When it is ready it shows a line like:</p>
+<pre>On the iPad:       http://192.168.1.20:8080</pre>
+<p>Type that address into Safari on the iPad. It can change from week to week, so always use the one on the screen.</p>
+<h3>To stop</h3>
+<p>Tap <b>Hands off</b> on the iPad. Then click in the Terminal window and press <b>Ctrl + C</b>.</p>
+<div class="note">The app starts in <b>Suggest</b> mode, so it changes nothing until someone taps a suggestion. <b>Auto</b> is never on at start-up; someone has to switch it on each time. The red <b>Hands off</b> button stops every change at any time, and anything changed on the board or in X32-Mix always takes priority.</div>
+<p>First time on a new computer? Do Part A on the next page once, before your first Sunday.</p>
+
+<h2 class="break">Part A. One-time setup on the booth computer</h2>
+<p>Do this once per computer. It takes about 10 minutes and needs the internet. The steps are for Linux Mint; the Mac differences are at the end of this part.</p>
+<h3>1. Find the X32's network address</h3>
+<p>On the X32 Compact, press <b>SETUP</b> and use the page buttons to reach the <b>Network</b> tab. Write down the IP address, for example 192.168.1.50. Tip: give the X32 a fixed address on that same tab so it never changes.</p>
+<h3>2. Open Terminal on the booth computer</h3>
+<p>Click the menu, type Terminal and open it.</p>
+<h3>3. Download the project</h3>
+<p>Skip this if you already have the Sound-Engineer_AI folder.</p>
+<pre>cd ~
+git clone https://github.com/jtking82/Sound-Engineer_AI.git</pre>
+<h3>4. Go into the folder and pick the current version</h3>
+<pre>cd ~/Sound-Engineer_AI
+git checkout feature/live-dashboard
+git pull</pre>
+<p>The app currently lives on the branch <code>feature/live-dashboard</code>. Once it is merged into the main version this checkout line is not needed.</p>
+<h3>5. Run the setup script</h3>
+<pre>./setup.sh</pre>
+<p>It installs what the app needs (it may ask for the computer's password; nothing shows on screen as you type it), then asks four questions. Press Enter to skip any of them. Everything can be changed later in <b>Settings</b> on the page.</p>
+<table><tr><th>Question</th><th>What to answer</th></tr>
+<tr><td>X32 IP address</td><td>The address from step 1.</td></tr>
+<tr><td>PIN</td><td>At least 4 characters that volunteers must enter before changing anything from the iPad. Recommended on a shared church network.</td></tr>
+<tr><td>Room microphone name</td><td>Leave blank to use the computer's own microphone. Type <code>UMIK</code> once the UMIK-1 is in use.</td></tr>
+<tr><td>Stream matrix</td><td>The X32 matrix that feeds OBS, 1 to 6.</td></tr></table>
+<h3>6. Stop the computer from going to sleep</h3>
+<p>If the computer sleeps, the app stops. In Linux Mint open Menu, Power Management and set suspend and screen blanking to Never while plugged in.</p>
+<h3>7. Try it without the board</h3>
+<pre>./start.sh demo</pre>
+<p>This starts a practice version with a pretend X32 and room, so it changes nothing real. Open the address it shows on the iPad and try the buttons, including the <b>Mixer</b> tab. Press Ctrl + C to stop.</p>
+<h3>On a Mac</h3>
+<table><tr><th>Step</th><th>What is different</th></tr>
+<tr><td>2</td><td>Open Terminal from Applications, Utilities.</td></tr>
+<tr><td>3</td><td>If the Mac asks to install developer tools when you type <code>git</code>, click Install, wait, then type the command again.</td></tr>
+<tr><td>5</td><td>No password is needed. The first time the app starts, macOS asks whether Terminal may use the microphone and accept incoming connections. Click Allow for both.</td></tr>
+<tr><td>6</td><td>In System Settings, open Battery or Energy and stop the Mac sleeping while plugged in.</td></tr></table>
+<p>Windows is not supported yet.</p>
+
+<h2>Part B. Every Sunday</h2>
+<h3>1. X32 Compact</h3><p>Turn the board on and wait until it has finished starting up. Make sure its network cable is connected (the same network the X32-Mix iPad app uses).</p>
+<h3>2. Booth computer</h3><p>Plug in the room microphone first. Then open Terminal and type <code>cd ~/Sound-Engineer_AI</code> and <code>./start.sh</code>. Leave the window open; closing it stops the app.</p>
+<h3>3. iPad</h3><p>Connect the iPad to the same Wi-Fi network as the booth computer. Open Safari and type the address from step 2, including <code>http://</code> and <code>:8080</code>. Tip: tap Share, then Add to Home Screen, so it opens like an app.</p>
+<h3>4. Check the page</h3><p>At the top it should say <b>X32 connected</b> with a green dot, and <b>Microphone working</b>.</p>
+<h3>5. Dashboard or Mixer</h3>
+<table><tr><th>Tab</th><th>What it is for</th></tr>
+<tr><td>Dashboard</td><td>Listens to the room and says whether it sounds balanced. Shows what to change, and the activity log.</td></tr>
+<tr><td>Mixer</td><td>Shows the board's channels live: names, faders, mute, meters, a spectrum, and gain, EQ and compressor for the selected channel. Change anything here and the board follows, and the other way round.</td></tr></table>
+<h3>6. Choose how much the app does (Dashboard)</h3>
+<table><tr><th>Mode</th><th>What happens</th></tr>
+<tr><td>Watch</td><td>Only listens and shows what it hears. Never changes the board.</td></tr>
+<tr><td>Suggest</td><td>Shows suggested changes. Nothing changes until someone taps the button.</td></tr>
+<tr><td>Auto</td><td>Makes small changes to the Main and stream mixes by itself, inside strict limits. Asks you to confirm before it turns on. Touching any control on those mixes pauses it for a minute.</td></tr>
+<tr><td>Hands off</td><td>The red button. Stops every change from every screen, immediately.</td></tr></table>
+<p>If a PIN was set, the iPad asks for it the first time you change something.</p>
+<div class="note"><b>Preamp gain</b> on the Mixer is locked so it cannot be changed by accident. Tap <b>Unlock gain</b> to use it. It moves in small steps and locks again after 5 minutes.</div>
+
+<h2>Part C. Shutting down (reverse order)</h2>
+<p><b>1. iPad:</b> tap Hands off. <b>2. Booth computer:</b> click in the Terminal window and press Ctrl + C, then close it. <b>3. X32:</b> turn the board off as you normally would.</p>
+<p>After a service, the file <code>logs/changes.jsonl</code> in the project folder lists everything the app did, with times.</p>
+
+<h2>Part D. Getting a new version</h2>
+<p>While the app is stopped, on the booth computer:</p>
+<pre>cd ~/Sound-Engineer_AI
+git pull
+./setup.sh</pre>
+<p>Press Enter at each question to keep your saved answers.</p>
+
+<h2>Part E. If something goes wrong</h2>
+<table><tr><th>What you see</th><th>What to do</th></tr>
+<tr><td><i>No such file or directory</i> or <i>command not found</i> when typing ./start.sh</td><td>You are not in the project folder. Type <code>cd ~/Sound-Engineer_AI</code> first.</td></tr>
+<tr><td><i>Permission denied</i> for ./start.sh</td><td>Type <code>chmod +x setup.sh start.sh</code> once, then try again.</td></tr>
+<tr><td><i>Please run ./setup.sh first</i></td><td>Do Part A, step 5.</td></tr>
+<tr><td>The page says the X32 is not responding</td><td>Check that the board is on, its network cable is plugged in, and the booth computer is on the same network. If the board's address changed, run <code>./setup.sh</code> with the new address, or change it in Settings.</td></tr>
+<tr><td>The page will not open on the iPad</td><td>Make sure the iPad is on the same Wi-Fi network, the Terminal window is still open, and you typed the address exactly as shown, including <code>:8080</code>. If the Linux Mint firewall is on, run <code>sudo ufw allow 8080/tcp</code> once. If the Terminal says the port is in use, another copy is running; close it.</td></tr>
+<tr><td><i>Lost contact with the app</i> on the iPad</td><td>The app stopped or the computer went to sleep. Start it again (Part B, step 2) and check Part A, step 6.</td></tr>
+<tr><td><i>Could not start audio</i></td><td>Plug the microphone in, then run <code>./start.sh</code> again. To see the microphones the computer can use, type <code>source .venv/bin/activate</code> and then <code>python -m app.main --devices</code>.</td></tr>
+<tr><td>Microphone overloaded</td><td>The room mic is too loud for the computer. Turn down its input level in the computer's Sound settings (not on the X32).</td></tr>
+<tr><td>The Mixer says it is waiting for the spectrum</td><td>Some consoles only send the spectrum while their RTA screen is turned on. Turn it on at the board, and tell whoever looks after the app if it still does not appear.</td></tr>
+<tr><td><i>Enter the PIN to do that</i></td><td>Ask whoever ran the setup for the PIN. To change it, run <code>./setup.sh</code>.</td></tr>
+<tr><td>Anything else</td><td>Tap Hands off and mix as normal. The board and X32-Mix always work without the app.</td></tr></table>
+<div class="note"><b>Remember:</b> the app is an extra pair of ears, not a replacement for the sound operator. If you are unsure, tap Hands off.</div>
+</body></html>

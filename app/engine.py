@@ -11,10 +11,13 @@ It owns the three operating modes:
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 from collections import deque
+from datetime import datetime
+from pathlib import Path
 from typing import Callable, Optional
 
 from ai.advisor import TOO_LITTLE, TOO_MUCH, Advisor, Suggestion, hz_text
@@ -70,8 +73,10 @@ class Engine:
         simulated: bool = False,
         clock: Callable[[], float] = time.monotonic,
         advisor_overrides: Optional[dict] = None,
+        change_log: Optional[Path] = None,
     ) -> None:
         self.settings = settings
+        self._change_log = change_log
         self._advisor_overrides = advisor_overrides or {}
         self.source = source
         self.x32_port = x32_port
@@ -339,6 +344,8 @@ class Engine:
         client = self.client
         if client is None or not client.online or self.guard.hands_off:
             return False
+        if self._raw(self.main.on) == 0:  # Main is muted: nothing the room hears is coming from it
+            return False
         return self.advisor.analysis.signal == "ok"
 
     # ------------------------------------------------------------------ proposals
@@ -455,8 +462,8 @@ class Engine:
             if self.guard.hands_off != on:
                 self.guard.hands_off = on
                 self._event(
-                    "HANDS OFF is on. The app will not change anything on the console."
-                    if on else "Hands-off switched off.",
+                    "Hands off is on. The app will not change anything on the console."
+                    if on else "Hands off switched off.",
                     "warning" if on else "info",
                 )
 
@@ -532,8 +539,24 @@ class Engine:
     # ------------------------------------------------------------------ reporting
 
     def _event(self, text: str, kind: str = "info") -> None:
+        entry = {"time": time.time(), "text": text, "kind": kind}
         with self._lock:
-            self._events.appendleft({"time": time.time(), "text": text, "kind": kind})
+            self._events.appendleft(entry)
+        self._append_change_log(entry)
+
+    def _append_change_log(self, entry: dict) -> None:
+        """Keep a permanent record, one line of JSON per event, so what happened
+        during a service can be looked at afterwards. Never allowed to cause trouble."""
+        if self._change_log is None:
+            return
+        try:
+            self._change_log.parent.mkdir(parents=True, exist_ok=True)
+            line = {"time": datetime.fromtimestamp(entry["time"]).isoformat(timespec="seconds"),
+                    "kind": entry["kind"], "text": entry["text"]}
+            with open(self._change_log, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(line) + "\n")
+        except OSError:
+            log.warning("could not write the change log", exc_info=True)
 
     def _mix_info(self, t: MixTarget) -> dict:
         fader = self._fader_db(t)
