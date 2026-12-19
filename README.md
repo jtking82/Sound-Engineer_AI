@@ -44,7 +44,19 @@ Development should not disrupt the existing playback computer, livestream, or li
 
 The assistant is a Python program that runs on one computer in the booth (Linux Mint or a Mac). It listens to a room microphone, talks to the X32 over the network, and serves a dashboard that any iPad, phone or laptop on the same network can open in a browser. Nothing needs installing on the iPad, and the X32-Mix app keeps working alongside it. Changes made from either one show up in both.
 
-### Setup
+### The easy way
+
+A printable step-by-step guide for volunteers is in [`docs/Sound-Assistant-Startup-Guide.pdf`](docs/Sound-Assistant-Startup-Guide.pdf). In short, on the booth computer:
+
+```bash
+./setup.sh        # once per computer: installs everything and saves the X32 address, PIN and mic
+./start.sh        # every Sunday
+./start.sh demo   # practise with a simulated X32 and room
+```
+
+Start the X32 first, then the booth computer, then open the dashboard on the iPad.
+
+### Manual setup
 
 ```bash
 python3 -m venv .venv

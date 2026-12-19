@@ -135,7 +135,14 @@ def main(argv=None) -> int:
         source = FakeRoom(args.room or "balanced", mixer=follower)
     else:
         from audio.capture import MicCapture
-        source = MicCapture(args.mic)
+        try:
+            source = MicCapture(args.mic)
+        except Exception as error:  # missing mic, PortAudio or permission
+            print(f"\n  Could not start the room microphone: {error}")
+            print("  Check that it's plugged in, then start again.")
+            print("  To see the microphones this computer has, run: python -m app.main --list-devices\n")
+            client.close()
+            return 1
     engine.source_name = source.name
     log.info("Listening to: %s", source.name)
 
