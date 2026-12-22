@@ -31,6 +31,7 @@ The system is advisory. It does not change mixer settings. Any future control ca
 - Measurement-microphone (miniDSP UMIK-1) integration and calibration.
 - Room-response measurement of the sanctuary.
 - Read-only communication with the X32 Compact over OSC.
+- Per-channel audio capture from the X32 USB interface, and estimates of each channel's contribution to the room sound.
 - Detection of audio conditions (feedback risk, frequency buildup) and generation of recommendations.
 - Later, human-approved and bounded mixer adjustments.
 
@@ -53,7 +54,7 @@ The system is advisory. It does not change mixer settings. Any future control ca
 
 | Equipment | Role | Integration status |
 | --- | --- | --- |
-| Behringer X32 Compact | Digital mixing console | Planned (OSC over Ethernet) |
+| Behringer X32 Compact | Digital mixing console | Planned (OSC over Ethernet; multitrack audio over USB). Interface defined in [phase-4-x32-icd.md](../phases/phase-4-x32-icd.md) |
 | miniDSP UMIK-1 | USB measurement microphone | Planned |
 | P16 Personal Monitor System | Performer monitoring | None planned |
 | OBS | Livestream production | None planned |
@@ -163,8 +164,11 @@ The remaining eight of the top-10 bins are numerical noise, which FR-FFT-09 addr
 | --- | --- | --- |
 | FR-MIX-01 | The system shall connect to the X32 Compact over Ethernet using OSC. | Planned |
 | FR-MIX-02 | The system shall read mixer settings and status without writing any value (P-1). | Planned |
-| FR-MIX-03 | The project shall document the X32 OSC addresses it uses. | Planned |
+| FR-MIX-03 | The project shall document the X32 OSC addresses it uses. | Partial (draft ICD, [phase-4-x32-icd.md](../phases/phase-4-x32-icd.md); no entries verified on the console) |
 | FR-MIX-04 | The mixer interface shall prevent writes unless a later, separate requirement explicitly enables them. | Planned |
+| FR-MIX-05 | The ICD shall document each X32 write address the project may use, with its access class (write or critical write) and its state. Every write address shall be marked Disabled until a later requirement enables it (D-13). | Partial (draft ICD) |
+| FR-MIX-06 | The OSC transport shall check every outgoing message against an allowlist of address and argument types taken from the ICD, and shall not send any message that is not listed as enabled (D-14). | Planned |
+| FR-MIX-07 | The system shall read the routing that feeds the USB card outputs and report each capture channel's source and tap point. It shall not change routing (P-3). | Planned |
 
 ### 6.6 Analysis and recommendations (`ai/`)
 
@@ -183,6 +187,17 @@ The remaining eight of the top-10 bins are numerical noise, which FR-FFT-09 addr
 | FR-CTL-02 | Adjustments shall be limited to predefined bounds per parameter. | Planned |
 | FR-CTL-03 | Critical controls (preamp gain, phantom power, routing) shall need additional confirmation or be excluded (P-3). | Planned |
 | FR-CTL-04 | Every adjustment shall be logged with time, parameter, old value, new value, and approver. | Planned |
+
+### 6.8 Per-channel analysis
+
+Microphones alone cannot tell the channels apart. These requirements combine per-channel audio from the X32 USB interface, the channel settings read over OSC, and the room microphone (D-15, proposed). The interface is defined in [phase-4-x32-icd.md](../phases/phase-4-x32-icd.md) §10.
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| FR-CHAN-01 | The system shall capture multichannel audio from the X32 USB interface and label each capture channel with its console source and tap point. It shall never send audio to the USB card inputs. | Planned |
+| FR-CHAN-02 | The system shall compute the level and spectrum metrics of §6.2 and §6.3 for each captured channel, using the same analysis functions as for the microphone. | Planned |
+| FR-CHAN-03 | The system shall estimate each channel's processed signal from its captured signal and the processing settings read over OSC (trim, high-pass, gate, EQ, compressor, fader, mute, pan). | Planned |
+| FR-CHAN-04 | The system shall estimate, per frequency band, each channel's contribution to the sound measured by the room microphone, and report the part not explained by any channel. | Planned |
 
 ## 7. Non-functional requirements
 
@@ -218,8 +233,8 @@ Known issues are tracked in the companion document [known-issues.md](known-issue
 | 1 — Foundation | FR-SYS-01–04, FR-AUD-01–07, FR-FFT-01–04 | Complete | [phase-1-foundation.md](../phases/phase-1-foundation.md) |
 | 2 — Audio analysis | FR-AUD-08–10, FR-FFT-05–11, NFR-07 | Not started | [phase-2-audio-analysis.md](../phases/phase-2-audio-analysis.md) |
 | 3 — Measurement and room analysis | FR-MEAS-01–04 | Not started | [phase-3-measurement-room-analysis.md](../phases/phase-3-measurement-room-analysis.md) |
-| 4 — X32 integration | FR-MIX-01–04 | Not started | [phase-4-x32-integration.md](../phases/phase-4-x32-integration.md) |
-| 5 — Intelligent analysis | FR-AI-01–04 | Not started | [phase-5-intelligent-analysis.md](../phases/phase-5-intelligent-analysis.md) |
+| 4 — X32 integration | FR-MIX-01–07, FR-CHAN-01–02 | Not started (spec and ICD drafted) | [phase-4-x32-integration.md](../phases/phase-4-x32-integration.md), [phase-4-x32-icd.md](../phases/phase-4-x32-icd.md) |
+| 5 — Intelligent analysis | FR-AI-01–04, FR-CHAN-03–04 | Not started | [phase-5-intelligent-analysis.md](../phases/phase-5-intelligent-analysis.md) |
 | 6 — Controlled automation | FR-CTL-01–04 | Not started | [phase-6-controlled-automation.md](../phases/phase-6-controlled-automation.md) |
 
 ## 11. Open questions
@@ -230,7 +245,10 @@ Known issues are tracked in the companion document [known-issues.md](known-issue
 | OQ-2 | Which frequency bands should FR-FFT-08 use (octave, third-octave, or custom bands aligned with the X32 EQ)? |
 | OQ-3 | What form should the user interface for FR-AI-04 take (terminal, desktop GUI, or web page)? |
 | OQ-4 | Will "AI" in `ai/` mean rule-based detection, a trained model, an LLM, or a combination? |
-| OQ-5 | Which X32 parameters are in scope for reading in Phase 4? |
+| OQ-5 | Which X32 parameters are in scope for reading in Phase 4? A starting set is proposed in [phase-4-x32-icd.md](../phases/phase-4-x32-icd.md) §7. |
+| OQ-6 | What is the X32 Compact's USB port connected to today (playback computer, OBS, or nothing), and what does each card channel carry? (A-12) |
+| OQ-7 | How is the X32 Compact connected to the network (wired or Wi-Fi, direct or through a router), and does it have a fixed IP address? (A-17) |
+| OQ-8 | Which firmware version is the church's X32 Compact running? (A-10) |
 
 When a question is answered, record the answer in [decision-log.md](decision-log.md) and remove the question from this table, noting the decision ID in the revision history.
 
@@ -241,8 +259,11 @@ When a question is answered, record the answer in [decision-log.md](decision-log
 | dBFS | Decibels relative to digital full scale (1.0 for `float32` audio). |
 | dB SPL | Sound pressure level in decibels; requires a calibrated microphone. |
 | FFT | Fast Fourier Transform; converts a time-domain signal into frequency components. |
+| ICD | Interface control document; defines every message and signal exchanged with an external system. |
 | OSC | Open Sound Control, the network protocol the X32 uses for remote control. |
 | RMS | Root mean square; a measure of average signal level. |
+| Tap point | The place in a console channel's processing chain (for example pre-EQ or post-fader) from which a signal is sent to an output. |
+| X-USB | The X32 Compact's USB audio expansion card, with up to 32 channels in each direction. |
 | Spectral leakage | Energy from one frequency spreading into neighbouring FFT bins when the signal does not fit the analysis window exactly. |
 
 ## Revision history
@@ -257,3 +278,5 @@ When a question is answered, record the answer in [decision-log.md](decision-log
 | 2026-12-21 | Updated §10 links after the phase specs moved to `specs/phases/`. |
 | 2026-12-21 | NFR-03 changed from Implemented to Partial; transitive dependencies are not pinned (KI-17). |
 | 2026-12-21 | Moved architecture content (§5.1–5.3) to `main-design.md`; §5 now summarises and links to it. |
+| 2026-12-21 | Added FR-MIX-05 to FR-MIX-07 and §6.8 per-channel analysis (FR-CHAN-01 to FR-CHAN-04). FR-MIX-03 is Partial with the draft ICD. Updated §2.2, §3.2, §10, and the glossary. Decisions D-12 to D-17. |
+| 2026-12-21 | Added OQ-6 (USB port use), OQ-7 (console network), and OQ-8 (console firmware). |

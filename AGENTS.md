@@ -8,6 +8,7 @@ Church Sound AI is an experimental Python assistant for live church sound engine
 
 - Overview and roadmap: `README.md`
 - Requirements and current state: `specs/main/main-spec.md`
+- X32 interface (OSC and USB audio): `specs/phases/phase-4-x32-icd.md`
 - Known issues, decisions, and assumptions: `specs/main/known-issues.md`, `decision-log.md`, `assumption-log.md`
 - Per-phase specs: `specs/phases/phase-*.md`
 - Development history: `docs/development-log.md`
@@ -18,7 +19,7 @@ Read the main spec before changing behaviour. Phase 1 is complete; Phase 2 (audi
 
 These come from the project's design principles (main spec §4). Do not work around them, even if asked in passing. Stop and confirm with the user first.
 
-1. **Never write to the mixer.** Code in `mixer/` must be read-only. Do not send OSC messages that set values on the X32 unless a spec requirement explicitly allows it and the user confirms.
+1. **Never write to the mixer.** Code in `mixer/` must be read-only. Do not send OSC messages that set values on the X32 unless a spec requirement explicitly allows it and the user confirms. Write addresses in `specs/phases/phase-4-x32-icd.md` are documented but Disabled. On the X32, any parameter address sent with an argument is a write.
 2. **Never touch critical controls.** Preamp gain, phantom power, and routing are off-limits for any write path.
 3. **Do not play audio.** Do not run code that sends test signals to an output device without the user's explicit agreement. It could reach the sanctuary PA.
 4. **Do not disturb live systems.** Leave the playback computer, OBS livestream, P16 monitors, and system audio settings alone.
@@ -84,6 +85,7 @@ specs/
 │   ├── decision-log.md          Significant decisions and their reasons (D-NN)
 │   └── assumption-log.md        Assumptions and their validation status (A-NN)
 ├── phases/phase-N-<name>.md     Requirements, design, and tasks for one phase
+├── phases/phase-N-<topic>.md    Child document of a phase (e.g. phase-4-x32-icd.md)
 └── features/<feature_name>/     Detailed spec for one feature within a phase
     ├── requirements.md
     ├── design.md
@@ -102,7 +104,9 @@ specs/
 
 **Phase specs.** Each has three sections: Requirements (IDs in scope, acceptance criteria, entry and exit criteria), Design, and Tasks (a checklist numbered `<phase>.<n>`, each task citing requirement IDs).
 
-**Phases run in order.** Work only on the current phase, which is the lowest-numbered phase that is not Complete. Do not implement work from a later phase until the current phase's exit criteria are met, unless the user explicitly says otherwise. Record that decision in both phase specs.
+**Phases are implemented in order.** Implement only the current phase, which is the lowest-numbered phase that is not Complete. Do not implement work from a later phase until the current phase's exit criteria are met, unless the user explicitly says otherwise. Record that decision in both phase specs. Spec work for any phase may happen at any time (D-17).
+
+**Phase child documents.** A phase may have child documents in `specs/phases/`, named `phase-N-<topic>.md`, for material such as an ICD (D-12). Link each from the phase spec's header and Design section.
 
 **Feature specs.** When part of a phase needs more detail, create `specs/features/<feature_name>/` (lowercase, underscores) with `requirements.md`, `design.md`, and `tasks.md`. Each feature belongs to one phase. Link it from that phase spec's Design section, and add one phase task that points to the feature's `tasks.md` rather than copying its tasks.
 

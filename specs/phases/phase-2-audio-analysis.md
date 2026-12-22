@@ -51,6 +51,8 @@ _TBD_
 
 _TBD_
 
+Design constraint from later phases: analysis functions should accept multichannel arrays of shape `(samples, channels)` and return results per channel. Phase 4 reuses them for per-channel audio from the X32 USB interface (FR-CHAN-02, D-15, proposed).
+
 ### Open questions
 
 - OQ-2 (main spec): Which frequency bands to use?
@@ -70,3 +72,4 @@ _TBD_
 | 2026-12-21 | Updated links after the main spec moved to `specs/main/`. |
 | 2026-12-21 | Moved to `specs/phases/`. |
 | 2026-12-21 | Added KI-11 and KI-15 to the known issues to resolve. |
+| 2026-12-21 | Added the multichannel design constraint for analysis functions (D-15). |

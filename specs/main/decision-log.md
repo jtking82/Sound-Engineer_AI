@@ -33,13 +33,20 @@ This log records significant project decisions: what was decided, why, and what 
 | D-02 | Python with NumPy, SciPy, sounddevice, soundfile, and python-osc | Accepted | 2026-12-11 |
 | D-03 | Integrate with the Behringer X32 Compact over OSC on Ethernet | Accepted | 2026-12-11 |
 | D-04 | Use the miniDSP UMIK-1 for calibrated measurement | Accepted | 2026-12-11 |
-| D-05 | Build in six phases, completed in order | Accepted | 2026-12-11 |
+| D-05 | Build in six phases, completed in order | Superseded by D-17 | 2026-12-11 |
 | D-06 | Keep specs as tool-neutral Markdown under `specs/` | Accepted | 2026-12-21 |
 | D-07 | Share agent instructions through `AGENTS.md`, imported by `CLAUDE.md` | Accepted | 2026-12-21 |
 | D-08 | Spec structure: main folder, phase specs, feature folders | Accepted | 2026-12-21 |
 | D-09 | Register requirement wording in the main spec; phase and feature specs add acceptance criteria | Proposed | 2026-12-21 |
 | D-10 | Add a main design document to `specs/main/` | Accepted | 2026-12-21 |
 | D-11 | Target layered architecture | Proposed | 2026-12-21 |
+| D-12 | Phase child documents; the X32 ICD is `specs/phases/phase-4-x32-icd.md` | Accepted | 2026-12-21 |
+| D-13 | Document X32 write interfaces in the ICD, each marked Disabled | Accepted | 2026-12-21 |
+| D-14 | Enforce read-only access with an outgoing-message allowlist in the OSC transport | Proposed | 2026-12-21 |
+| D-15 | Estimate per-channel contributions from X32 USB audio, OSC settings, and the room microphone | Proposed | 2026-12-21 |
+| D-16 | X32 update strategy: startup snapshot, then `/xremote` and `/meters` subscriptions | Proposed | 2026-12-21 |
+| D-17 | Phase order applies to implementation only; spec work may happen in any order | Accepted | 2026-12-21 |
+| D-18 | Test X32 integration in three layers: a Python fake, the Maillot X32 emulator, and the real console | Accepted | 2026-12-21 |
 
 ## Decisions
 
@@ -86,7 +93,7 @@ This log records significant project decisions: what was decided, why, and what 
 ### D-05 — Build in six phases, completed in order
 
 - **Date:** 2026-12-11 (roadmap); order confirmed 2026-12-21
-- **Status:** Accepted
+- **Status:** Superseded by D-17
 - **Context:** The project is being built and learned incrementally, and later phases depend on earlier ones.
 - **Decision:** Follow the six-phase roadmap. Do not start a phase until the previous phase's exit criteria are met, unless the project owner decides otherwise.
 - **Alternatives considered:** None recorded.
@@ -164,9 +171,100 @@ This log records significant project decisions: what was decided, why, and what 
 - **Consequences:** Phase 2 restructures `audio/` into importable input and analysis modules. Phase designs refine the layers.
 - **Source:** Proposed while writing the main design, 2026-12-21.
 
+### D-12 — Phase child documents; the X32 ICD is `specs/phases/phase-4-x32-icd.md`
+
+- **Date:** 2026-12-21
+- **Status:** Accepted
+- **Context:** The X32 interface needs a full interface control document (ICD). It belongs to Phase 4, but it describes the console's interface rather than one feature, so a feature folder does not fit it well.
+- **Decision:** A phase spec may have child documents in `specs/phases/`, named `phase-N-<topic>.md` and linked from the phase spec's header and Design section. The X32 ICD is the first: `specs/phases/phase-4-x32-icd.md`. This extends D-08.
+- **Alternatives considered:**
+  - A feature spec, `specs/features/x32_osc_reader/`, with the ICD in its `design.md`.
+  - A new `specs/interfaces/` folder.
+- **Consequences:** `specs/README.md` and `AGENTS.md` describe child documents. Child documents follow the same rules as other specs: IDs are registered in the main spec, and each file has a revision history.
+- **Source:** Project owner, 2026-12-21.
+
+### D-13 — Document X32 write interfaces in the ICD, each marked Disabled
+
+- **Date:** 2026-12-21
+- **Status:** Accepted
+- **Context:** Read-only access is the safety measure for now, not a permanent limit. Writes may be added later as the project matures (Phase 6). The ICD should describe the whole interface once.
+- **Decision:** The ICD documents write addresses as well as read addresses. Each write has the access class W (write) or WC (critical write: preamp gain, phantom power, input source, routing) and the state Disabled. Documenting a write does not enable it. Enabling one needs a later requirement, and critical writes also need the FR-CTL-03 safeguards. This is consistent with D-01, which makes access read-only first.
+- **Alternatives considered:** Documenting reads only, which would leave later phases without a reference and give the allowlist nothing to reject by name.
+- **Consequences:** FR-MIX-05. FR-MIX-04 still applies. The read-only transport does not load W or WC entries.
+- **Source:** Project owner, 2026-12-21.
+
+### D-14 — Enforce read-only access with an outgoing-message allowlist in the OSC transport
+
+- **Date:** 2026-12-21
+- **Status:** Proposed (awaiting project owner confirmation)
+- **Context:** On the X32, a query and a write use the same address. A message with no arguments reads, and the same address with an argument writes. Leaving out "set" functions does not make the transport read-only.
+- **Decision:** The transport checks every outgoing message against an allowlist held as data and taken from the ICD. A message is sent only if its address matches an enabled (Read or Subscribe) entry and its argument types match that entry exactly. Read entries allow no arguments. Rejected messages are logged and raise an error.
+- **Alternatives considered:**
+  - Code review alone. It does not stop a mistake at run time.
+  - A blocklist of known write addresses. It fails open for any address nobody listed.
+- **Consequences:** FR-MIX-06; ICD §4.2 and check V-1. The allowlist can be unit-tested without a console.
+- **Source:** Proposed while writing the ICD, 2026-12-21.
+
+### D-15 — Estimate per-channel contributions from X32 USB audio, OSC settings, and the room microphone
+
+- **Date:** 2026-12-21
+- **Status:** Proposed (awaiting project owner confirmation of the method)
+- **Context:** The project owner wants per-channel metrics, because microphones alone cannot tell the channels apart, and wants to estimate each channel's contribution to the overall sound so recommendations can be more specific.
+- **Decision:**
+  - Capture per-channel audio from the X32 Compact's X-USB card as a multichannel PortAudio device. The engineer sets the card routing by hand, and the software reads it (FR-MIX-07).
+  - Read each channel's processing settings over OSC and model the processing to estimate the processed signal (FR-CHAN-03).
+  - Time-align the channels with the room microphone, correct for clock drift, and estimate per band how much of the microphone signal each channel explains. Report the unexplained part (FR-CHAN-04).
+  - Phase 2 analysis functions accept multichannel arrays so the same code serves the microphone and the channels.
+- **Alternatives considered:**
+  - OSC meters only: per-channel levels with no spectrum.
+  - Post-fader USB capture only: no processing model is needed, but the raw signal is lost, and it is needed to explain recommendations such as an EQ change.
+- **Consequences:** FR-CHAN-01 to FR-CHAN-04; ICD §10; assumptions A-12 to A-16. Phase 4 covers capture and per-channel metrics. Phase 5 covers the model and the contribution estimates.
+- **Source:** Goal from the project owner, 2026-12-21. Method proposed in reply.
+
+### D-16 — X32 update strategy: startup snapshot, then `/xremote` and `/meters` subscriptions
+
+- **Date:** 2026-12-21
+- **Status:** Proposed (awaiting project owner confirmation)
+- **Context:** The mixer snapshot must follow changes the engineer makes, without loading the console or the network (P-5, A-07).
+- **Decision:** On connection, identify the console with `/xinfo`, then read a snapshot of the configured parameters by query or `/node`. After that, follow changes with `/xremote` and levels with `/meters`, renewing both every 8 s. If the firmware is not one the ICD has been verified against, continue but mark snapshots `firmware unverified`.
+- **Alternatives considered:**
+  - Polling only. It is simpler, but the load grows with the number of parameters.
+  - Refusing to run on unverified firmware. Safer for data quality, but it blocks first contact with a new firmware. This is still open (ICD §13).
+- **Consequences:** ICD §6; assumption A-11.
+- **Source:** Proposed while writing the ICD, 2026-12-21.
+
+### D-17 — Phase order applies to implementation only; spec work may happen in any order
+
+- **Date:** 2026-12-21
+- **Status:** Accepted
+- **Context:** D-05 said a phase is not started until the previous phase's exit criteria are met. It did not say whether that covered specs. The Phase 4 ICD was written while Phase 2 is current.
+- **Decision:** Follow the six-phase roadmap for implementation. Do not implement a phase's work until the previous phase's exit criteria are met, unless the project owner decides otherwise. Requirements, designs, ICDs, and other spec work may be written for any phase at any time. This supersedes D-05.
+- **Alternatives considered:** Keeping specs in phase order. This would block designing interfaces, such as the ICD, that affect earlier phases.
+- **Consequences:** `AGENTS.md` and `specs/README.md` state the rule. Spec work for a later phase does not need to be recorded as an exception.
+- **Source:** Project owner, 2026-12-21.
+
+### D-18 — Test X32 integration in three layers: a Python fake, the Maillot X32 emulator, and the real console
+
+- **Date:** 2026-12-21
+- **Status:** Accepted
+- **Context:** Phase 4 code must be tested before it reaches the church's console, and console time is limited to sessions outside services (P-4). P.-G. Maillot's open-source X32 emulator implements the full parameter tree, `/node`, and `/xremote`. Reading its source showed limits: it reports model `X32`, emulates firmware 4.06, sends all-zero meters, ignores `/renew`, and cannot simulate faults or USB audio.
+- **Decision:**
+  - **L1:** a small Python fake in `tests/`, with no third-party code, for every test run. It covers the allowlist, transport logic, faults, and timing.
+  - **L2:** the Maillot emulator, run on demand as a separate program from a pinned commit or image digest, for end-to-end protocol tests.
+  - **L3:** the real console, for the ICD checks that need hardware. Only L3 results verify ICD entries.
+  - Only test helpers outside `mixer/` may write, and only to the fake or the emulator.
+- **Alternatives considered:**
+  - Fake only: misses protocol details a full parameter tree exposes.
+  - Emulator only: cannot test faults, renewal, or meter values, and needs a build step on every run.
+  - Real console only: too little access, and riskier.
+- **Consequences:** `specs/phases/phase-4-integration-test-plan.md`; Phase 4 tasks 4.3, 4.11, and 4.12; assumption A-18. The emulator is GPL-3.0, so it is run as a separate program and not copied into the repository. It is not a Python dependency, so `requirements.txt` does not change.
+- **Source:** Project owner, 2026-12-21, after an assessment of the emulator.
+
 ## Revision history
 
 | Date | Change |
 | --- | --- |
 | 2026-12-21 | Created. Recorded D-01 to D-05 from the README and development log, and D-06 to D-09 from spec setup. |
 | 2026-12-21 | Added D-10 (main design document) and D-11 (target layered architecture, proposed). Linked `main-design.md`. |
+| 2026-12-21 | Added D-12 (phase child documents), D-13 (documented, disabled writes), D-14 to D-16 (proposed: allowlist, per-channel contributions, update strategy), and D-17 (phase order for implementation only), which supersedes D-05. |
+| 2026-12-21 | Added D-18 (three-layer X32 integration testing). |

@@ -18,6 +18,8 @@ specs/
 │   ├── phase-2-audio-analysis.md
 │   ├── phase-3-measurement-room-analysis.md
 │   ├── phase-4-x32-integration.md
+│   ├── phase-4-x32-icd.md        Child document of Phase 4: X32 interface control document
+│   ├── phase-4-integration-test-plan.md  Child document of Phase 4: integration test plan
 │   ├── phase-5-intelligent-analysis.md
 │   └── phase-6-controlled-automation.md
 └── features/
@@ -83,7 +85,15 @@ There is one phase spec per roadmap phase. Each file has three sections:
 2. **Design.** How the phase will be built: modules, interfaces, data, algorithms, and trade-offs.
 3. **Tasks.** An ordered checklist of implementation steps. Each step references the requirement IDs it satisfies.
 
-**Phases are completed in order.** Do not start Phase N+1 tasks until Phase N's exit criteria are met, unless the project owner explicitly decides otherwise. Record that decision in both phase specs.
+**Phases are implemented in order (D-17).** Do not start Phase N+1 implementation tasks until Phase N's exit criteria are met, unless the project owner explicitly decides otherwise. Record that decision in both phase specs. Spec work (requirements, designs, ICDs, and other documents) may be done for any phase at any time.
+
+### Phase child documents (`phases/phase-N-<topic>.md`)
+
+A phase spec may have child documents for material that belongs to the phase but is too large for its Design section and is not a single feature, such as an interface control document (D-12).
+
+- Name: `phase-N-<topic>.md`, in `phases/`, lowercase with hyphens. Example: `phase-4-x32-icd.md`.
+- The phase spec lists each child document in its header and links it from its Design section.
+- Child documents follow the same rules as other specs: requirement IDs are registered in the main spec, and the file has a status, a "Last updated" field, and a revision history.
 
 ### Feature specs (`features/<feature_name>/`)
 
@@ -111,7 +121,7 @@ No ID of any kind is ever renumbered or reused. Specs, tasks, and log entries ci
 
 ### Requirement IDs
 
-- Format: `FR-<AREA>-NN` for functional requirements (areas: `SYS`, `AUD`, `FFT`, `MEAS`, `MIX`, `AI`, `CTL`). Use `NFR-NN` for non-functional ones.
+- Format: `FR-<AREA>-NN` for functional requirements (areas: `SYS`, `AUD`, `FFT`, `MEAS`, `MIX`, `CHAN`, `AI`, `CTL`). Use `NFR-NN` for non-functional ones.
 - A new requirement is first registered in the main spec with its ID, statement, and status. Phase and feature specs then refer to that ID and add acceptance criteria.
 - Never renumber or reuse an ID. Retire a requirement by setting its status to `Withdrawn`.
 
