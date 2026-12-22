@@ -115,7 +115,7 @@ The target is a layered design. Each layer depends only on the layers below it. 
 
 | Component | Location | Responsibility | Introduced |
 | --- | --- | --- | --- |
-| Audio input | `audio/` | Choose a device by configuration or name. Capture audio and report capture problems such as overflows (KI-9). Return the samples with their sample rate and device information. Multichannel capture from the X32 USB card, input only (FR-CHAN-01). | Exists in part; reworked in Phase 2; multichannel in Phase 4 |
+| Audio input | `audio/` | Choose a device by configuration or name. Capture audio and report capture problems such as overflows (KI-9). Load and save recordings as audio files (FR-AUD-11, FR-AUD-12). Return the samples with their sample rate and source. Multichannel capture from the X32 USB card, input only (FR-CHAN-01). | Exists in part; reworked in Phase 2; multichannel in Phase 4 |
 | Analysis | `audio/` | Pure functions from samples to measurements: peak, RMS, dBFS, clipping, spectrum, band energy. No hardware access and no printing. Accepts `(samples, channels)` arrays and returns results per channel (D-15). | Phase 1 (partial), Phase 2 |
 | Channel processing model | `audio/` | Pure functions that apply a model of an X32 channel's processing (trim, high-pass, gate, EQ, compressor, fader, mute, pan) to a raw channel signal. Settings are passed in as plain values (FR-CHAN-03, A-14). | Phase 5 |
 | Calibration | `audio/` | Load a microphone calibration file and apply it. Mark results as calibrated only when it has been applied. | Phase 3 |
@@ -124,7 +124,7 @@ The target is a layered design. Each layer depends only on the layers below it. 
 | Mixer state | `mixer/` | Turn OSC replies and pushed changes into a read-only snapshot of selected parameters (OQ-5, D-16). Report the source and tap point of each USB capture channel (FR-MIX-07). | Phase 4 |
 | Contribution estimation | `ai/` | Time-align modelled channel signals with the room microphone and estimate each channel's contribution per band, with the unexplained remainder (FR-CHAN-04, A-15, A-16). | Phase 5 |
 | Recommendation | `ai/` | Detect conditions from measurements and the mixer snapshot. Produce recommendations, each linked to its evidence. The approach is undecided (OQ-4). | Phase 5 |
-| Presentation | `app/` | Entry points and output for the engineer. | Exists (console); Phase 5 decides the final form |
+| Presentation | `app/` | Entry points and output for the engineer, including the spectrum plot written to a file (FR-FFT-10). | Exists (console); plot in Phase 2; Phase 5 decides the final form |
 | Controlled adjustment | `mixer/` (separate module) | Bounded, approved, logged writes. Critical controls excluded. Built only after FR-MIX-04 is explicitly superseded. | Phase 6 |
 
 ### 4.2 Dependency rules
@@ -221,7 +221,7 @@ Phase assignments for these issues are kept in [known-issues.md](known-issues.md
 
 ## 10. Related records
 
-- **Decisions:** D-01 (advisory, read-only), D-02 (technology stack), D-03 (X32 over OSC), D-04 (UMIK-1), D-11 (target layering, proposed), D-13 (documented, disabled writes), D-14 (allowlist, proposed), D-15 (per-channel contributions, proposed), D-16 (X32 update strategy, proposed).
+- **Decisions:** D-01 (advisory, read-only), D-02 (technology stack), D-03 (X32 over OSC), D-04 (UMIK-1), D-11 (target layering, proposed), D-13 (documented, disabled writes), D-14 (allowlist, proposed), D-15 (per-channel contributions, proposed), D-16 (X32 update strategy, proposed), D-19 to D-23 (Phase 2 bands, plotting, tests, packages, and level references, proposed).
 - **Assumptions:** A-01 to A-07, A-10 to A-17.
 - **Interfaces:** [phase-4-x32-icd.md](../phases/phase-4-x32-icd.md).
 - **Open questions:** OQ-1 (host), OQ-3 (user interface), OQ-4 (recommendation approach), OQ-5 (X32 parameters).
@@ -233,3 +233,4 @@ Phase assignments for these issues are kept in [known-issues.md](known-issues.md
 | 2026-12-21 | Created. Moved module layout, data flow, and dependencies from main spec §5. Added context, target layering (proposed, D-11), cross-cutting concerns, deployment, and gap analysis. |
 | 2026-12-21 | Added the X32 USB audio interface and the ICD to the context, the channel processing model and contribution estimation components, the allowlist, channel data concepts, and the console audio deployment row (D-13 to D-16). |
 | 2026-12-21 | Testing row now describes the three-layer mixer test approach (D-18). |
+| 2026-12-21 | Audio input now covers loading and saving recordings, and presentation covers the spectrum plot, from the Phase 2 draft. Linked D-19 to D-23. |

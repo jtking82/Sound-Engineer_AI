@@ -47,6 +47,11 @@ This log records significant project decisions: what was decided, why, and what 
 | D-16 | X32 update strategy: startup snapshot, then `/xremote` and `/meters` subscriptions | Proposed | 2026-12-21 |
 | D-17 | Phase order applies to implementation only; spec work may happen in any order | Accepted | 2026-12-21 |
 | D-18 | Test X32 integration in three layers: a Python fake, the Maillot X32 emulator, and the real console | Accepted | 2026-12-21 |
+| D-19 | Frequency bands: IEC 61260-1 octave bands for reports, third-octave bands on request | Proposed | 2026-12-21 |
+| D-20 | Add matplotlib for the spectrum plot, rendering to PNG files only | Proposed | 2026-12-21 |
+| D-21 | Use pytest as the test framework | Proposed | 2026-12-21 |
+| D-22 | Make `audio/` and `app/` packages and run entry points with `python -m` | Proposed | 2026-12-21 |
+| D-23 | Level references and spectrum method: 1.0 RMS reference, Hann-windowed Welch averaging | Proposed | 2026-12-21 |
 
 ## Decisions
 
@@ -260,6 +265,69 @@ This log records significant project decisions: what was decided, why, and what 
 - **Consequences:** `specs/phases/phase-4-integration-test-plan.md`; Phase 4 tasks 4.3, 4.11, and 4.12; assumption A-18. The emulator is GPL-3.0, so it is run as a separate program and not copied into the repository. It is not a Python dependency, so `requirements.txt` does not change.
 - **Source:** Project owner, 2026-12-21, after an assessment of the emulator.
 
+### D-19 — Frequency bands: IEC 61260-1 octave bands for reports, third-octave bands on request
+
+- **Date:** 2026-12-21
+- **Status:** Proposed (awaiting project owner confirmation; answers OQ-2 if accepted)
+- **Context:** FR-FFT-08 needs band definitions (OQ-2). Bands should be familiar to a sound engineer and useful to Phase 5 recommendations.
+- **Decision:** Compute band centres and edges with the base-10 formulas of IEC 61260-1. Reports use the 10 octave bands from 31.5 Hz to 16 kHz by default. The 31 third-octave bands from 20 Hz to 20 kHz are available on request. They are the bands of the X32's 31-band graphic EQ, so Phase 5 can refer to them directly. Bands are passed to the analysis as data, so other sets can be added later without changing the analysis code.
+- **Alternatives considered:**
+  - Third-octave only: finer, but 31 numbers are a lot to read during a rehearsal, and the lowest four bands hold only two or three bins at the default resolution.
+  - Named ranges (sub, low, low-mid, and so on): easy to read, but they have no standard edges.
+  - Bands aligned with the X32 parametric EQ: that EQ has no fixed bands, since each band's frequency is set by the engineer.
+- **Consequences:** Phase 2 design §2.4; FR-FFT-08 acceptance criteria. When accepted, remove OQ-2 from the main spec.
+- **Source:** Proposed while drafting the Phase 2 spec, 2026-12-21.
+
+### D-20 — Add matplotlib for the spectrum plot, rendering to PNG files only
+
+- **Date:** 2026-12-21
+- **Status:** Proposed (awaiting project owner confirmation)
+- **Context:** FR-FFT-10 needs a spectrum plot. No plotting library is in the stack (D-02), and new dependencies need the project owner's agreement.
+- **Decision:** Add matplotlib, pinned to an exact version when it is added. Use its object-oriented `Figure` API and write PNG files, so no window or display is needed. Import it only in `app/plot.py`, the presentation layer.
+- **Alternatives considered:**
+  - A text-only plot in the terminal: no dependency, but too coarse to read a spectrum.
+  - An interactive library such as Plotly: more capable, but heavier, and the user interface form is still open (OQ-3).
+- **Consequences:** `requirements.txt` gains matplotlib and its dependencies. A-09 must be re-checked. Main design §8.
+- **Source:** Proposed while drafting the Phase 2 spec, 2026-12-21.
+
+### D-21 — Use pytest as the test framework
+
+- **Date:** 2026-12-21
+- **Status:** Proposed (awaiting project owner confirmation)
+- **Context:** There are no automated tests (KI-16). The Phase 2 acceptance criteria are numerical checks on synthetic signals, which suit automated tests. The Phase 4 test plan also needs a framework.
+- **Decision:** Use pytest, pinned to an exact version, with tests in `tests/`. Use its `capsys`, `monkeypatch`, and `tmp_path` fixtures to check output, replace `sounddevice` calls, and write temporary files.
+- **Alternatives considered:** `unittest` from the standard library. It needs no dependency, but tests are longer to write and it has no equivalent of the fixtures above.
+- **Consequences:** `requirements.txt` gains pytest. Closes KI-16 once the first tests are in place. The Phase 4 L1 tests (D-18) use the same framework.
+- **Source:** Proposed while drafting the Phase 2 spec, 2026-12-21.
+
+### D-22 — Make `audio/` and `app/` packages and run entry points with `python -m`
+
+- **Date:** 2026-12-21
+- **Status:** Proposed (awaiting project owner confirmation)
+- **Context:** The CLI in `app/` must import the analysis code in `audio/` (KI-7). Running a file directly (`python app/main.py`) puts only `app/` on the import path, so that import fails.
+- **Decision:** Add an empty `__init__.py` to `audio/` and `app/`. Run entry points from the repository root with `python -m app.main <command>`. Later packages (`mixer/`, `ai/`) follow the same pattern when they get code.
+- **Alternatives considered:**
+  - Editing `sys.path` in each script: fragile, and hides the structure.
+  - A `pyproject.toml` with installed console scripts: cleaner commands, but adds packaging work this phase does not need. It can come later.
+- **Consequences:** The run commands in `AGENTS.md`, `README.md`, and main spec §6 change. Closes KI-7.
+- **Source:** Proposed while drafting the Phase 2 spec, 2026-12-21.
+
+### D-23 — Level references and spectrum method: 1.0 RMS reference, Hann-windowed Welch averaging
+
+- **Date:** 2026-12-21
+- **Status:** Proposed (awaiting project owner confirmation)
+- **Context:** FR-AUD-10 needs a dBFS convention, and FR-FFT-05 to FR-FFT-11 need spectral levels that are meaningful for real recordings. Phase 1's raw FFT magnitudes depend on the signal length and look like plausible SPL values (KI-11).
+- **Decision:**
+  - Peak dBFS is `20·log10(peak)`. RMS dBFS is `20·log10(rms)`, so a full-scale sine reads −3.01 dBFS RMS.
+  - Spectra use Welch's method (`scipy.signal.welch`) with a Hann window, 50 % overlap, mean removal, and 16,384-sample segments by default.
+  - Spectral and band levels use the same reference as RMS dBFS: a mean square of 1.0 reads 0 dB. They are labelled "dB rel. full scale (uncalibrated)".
+- **Alternatives considered:**
+  - AES17 RMS, where a full-scale sine reads 0 dBFS: common on hardware meters, but the +3.01 dB offset makes square waves and noise read above full scale.
+  - A single FFT of the whole recording: finest resolution, but a noisy spectrum that changes from run to run.
+  - Amplitude-referenced spectral levels, where a sine of amplitude A reads `20·log10(A)`: tones read their amplitude, but band levels would then need a different reference.
+- **Consequences:** Phase 2 design §2.3 and §2.4. FR-FFT-03 wording and the main spec §6.3 reference result change when implemented. SciPy moves from reserved to in use.
+- **Source:** Proposed while drafting the Phase 2 spec, 2026-12-21.
+
 ## Revision history
 
 | Date | Change |
@@ -268,3 +336,4 @@ This log records significant project decisions: what was decided, why, and what 
 | 2026-12-21 | Added D-10 (main design document) and D-11 (target layered architecture, proposed). Linked `main-design.md`. |
 | 2026-12-21 | Added D-12 (phase child documents), D-13 (documented, disabled writes), D-14 to D-16 (proposed: allowlist, per-channel contributions, update strategy), and D-17 (phase order for implementation only), which supersedes D-05. |
 | 2026-12-21 | Added D-18 (three-layer X32 integration testing). |
+| 2026-12-21 | Added D-19 to D-23 (proposed) from the Phase 2 draft: frequency bands, matplotlib, pytest, packages and `python -m`, and level references. |

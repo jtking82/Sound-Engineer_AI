@@ -112,6 +112,8 @@ Entry point: `python audio/analyzer.py`.
 | FR-AUD-08 | The user shall be able to select the input device. | Planned (device is fixed to index `0`; see KI-1) |
 | FR-AUD-09 | The function shall return the computed metrics to the caller, not only print them. | Planned |
 | FR-AUD-10 | The system shall report levels in dBFS in addition to linear values. | Planned |
+| FR-AUD-11 | The system shall load a recording from an audio file for analysis, returning its samples as `float32` with its sample rate. | Planned |
+| FR-AUD-12 | The system shall save a captured recording to an audio file without loss of sample values. | Planned |
 
 **Table 6.2-A — Signal status rules (evaluated in order)**
 
@@ -231,7 +233,7 @@ Known issues are tracked in the companion document [known-issues.md](known-issue
 | Phase | Requirements | State | Phase spec |
 | --- | --- | --- | --- |
 | 1 — Foundation | FR-SYS-01–04, FR-AUD-01–07, FR-FFT-01–04 | Complete | [phase-1-foundation.md](../phases/phase-1-foundation.md) |
-| 2 — Audio analysis | FR-AUD-08–10, FR-FFT-05–11, NFR-07 | Not started | [phase-2-audio-analysis.md](../phases/phase-2-audio-analysis.md) |
+| 2 — Audio analysis | FR-AUD-08–12, FR-FFT-05–11, NFR-07 | Not started (spec drafted) | [phase-2-audio-analysis.md](../phases/phase-2-audio-analysis.md) |
 | 3 — Measurement and room analysis | FR-MEAS-01–04 | Not started | [phase-3-measurement-room-analysis.md](../phases/phase-3-measurement-room-analysis.md) |
 | 4 — X32 integration | FR-MIX-01–07, FR-CHAN-01–02 | Not started (spec and ICD drafted) | [phase-4-x32-integration.md](../phases/phase-4-x32-integration.md), [phase-4-x32-icd.md](../phases/phase-4-x32-icd.md) |
 | 5 — Intelligent analysis | FR-AI-01–04, FR-CHAN-03–04 | Not started | [phase-5-intelligent-analysis.md](../phases/phase-5-intelligent-analysis.md) |
@@ -242,7 +244,7 @@ Known issues are tracked in the companion document [known-issues.md](known-issue
 | ID | Question |
 | --- | --- |
 | OQ-1 | What is the target platform for deployment in the sanctuary (the Linux development laptop, a dedicated machine, or another host)? |
-| OQ-2 | Which frequency bands should FR-FFT-08 use (octave, third-octave, or custom bands aligned with the X32 EQ)? |
+| OQ-2 | Which frequency bands should FR-FFT-08 use (octave, third-octave, or custom bands aligned with the X32 EQ)? Proposed answer: D-19. |
 | OQ-3 | What form should the user interface for FR-AI-04 take (terminal, desktop GUI, or web page)? |
 | OQ-4 | Will "AI" in `ai/` mean rule-based detection, a trained model, an LLM, or a combination? |
 | OQ-5 | Which X32 parameters are in scope for reading in Phase 4? A starting set is proposed in [phase-4-x32-icd.md](../phases/phase-4-x32-icd.md) §7. |
@@ -280,3 +282,4 @@ When a question is answered, record the answer in [decision-log.md](decision-log
 | 2026-12-21 | Moved architecture content (§5.1–5.3) to `main-design.md`; §5 now summarises and links to it. |
 | 2026-12-21 | Added FR-MIX-05 to FR-MIX-07 and §6.8 per-channel analysis (FR-CHAN-01 to FR-CHAN-04). FR-MIX-03 is Partial with the draft ICD. Updated §2.2, §3.2, §10, and the glossary. Decisions D-12 to D-17. |
 | 2026-12-21 | Added OQ-6 (USB port use), OQ-7 (console network), and OQ-8 (console firmware). |
+| 2026-12-21 | Added FR-AUD-11 (load a recording from a file) and FR-AUD-12 (save a recording) for Phase 2. Phase 2 spec drafted; OQ-2 has a proposed answer in D-19. |

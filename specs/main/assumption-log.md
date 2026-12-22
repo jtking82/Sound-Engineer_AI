@@ -32,7 +32,7 @@ This log records things the project takes as true but has not fully proven, and 
 
 | ID | Assumption | Status | Validate by | Related | Last checked |
 | --- | --- | --- | --- | --- | --- |
-| A-01 | Device index 0 is a usable input device | Partially validated | Phase 2 | FR-AUD-08, KI-1 | 2026-12-11 |
+| A-01 | Device index 0 is a usable input device | Partially validated | Phase 2 | FR-AUD-08, KI-1 | 2026-12-21 |
 | A-02 | Captured `float32` samples reach ±1.0 when the input clips | Partially validated | Phase 3 | FR-AUD-04, KI-4 | 2026-12-11 |
 | A-03 | 44,100 Hz mono capture is supported by the target input devices | Partially validated | Phase 3 | FR-AUD-01, FR-MEAS-01 | 2026-12-11 |
 | A-04 | The UMIK-1 works through PortAudio on Linux Mint without extra drivers | Unvalidated | Phase 3 | FR-MEAS-01, D-04 | — |
@@ -61,7 +61,8 @@ This log records things the project takes as true but has not fully proven, and 
 - **How to validate:** Run capture on each target host and operating system.
 - **Evidence:**
   - 2026-12-11, Linux Mint development machine: capture with `device=0` succeeded (`docs/development-log.md`).
-  - Not checked on other hosts. Device numbering is host-specific, so this is not expected to hold in general. Tracked as KI-1.
+  - 2026-12-21, Windows development machine: `python app/main.py` lists device 0 as "Microsoft Sound Mapper - Input" (MME, 2 input channels). It is an input, but it is a mapper to the system default rather than a named microphone. No recording was made.
+  - Device numbering is host-specific, so this is not expected to hold in general. Tracked as KI-1.
 
 ### A-02 — Captured `float32` samples reach ±1.0 when the input clips
 
@@ -137,7 +138,8 @@ This log records things the project takes as true but has not fully proven, and 
 - **Evidence:**
   - 2026-12-11, Linux Mint: installed and all three entry points ran (`docs/development-log.md`).
   - 2026-12-21, PyPI metadata: NumPy 2.5.5 and SciPy 1.18.1 require Python ≥ 3.12 and publish CPython 3.12 wheels. sounddevice 0.5.6 requires ≥ 3.7, and soundfile 0.14.0 and python-osc 1.10.3 require ≥ 3.10. Python 3.12 is therefore the lowest version the pinned set supports. The Linux `sounddevice` wheel does not bundle PortAudio (KI-18).
-  - Not checked on Windows or macOS.
+  - 2026-12-21, Windows, Python 3.12.10: `requirements.txt` installed into a fresh virtual environment from wheels. pip resolved the unpinned dependencies to cffi 2.1.1, pycparser 3.12, and typing-extensions 4.16.0 (KI-17). The Windows `soundfile` wheel bundles libsndfile 1.2.2. `python app/main.py` and `python audio/frequency_analyzer.py` ran, and `pythonosc` and `soundfile` import. `audio/analyzer.py` was not run, because it opens the microphone. The same install and runs also succeeded on Python 3.15.3.
+  - Not checked on macOS. Microphone capture not yet checked on Windows.
 
 ### A-10 — The unofficial OSC protocol document applies to the church console's firmware
 
@@ -222,3 +224,4 @@ This log records things the project takes as true but has not fully proven, and 
 | 2026-12-21 | Added A-10 to A-17 for the X32 ICD and per-channel analysis. |
 | 2026-12-21 | Linked A-10, A-12, and A-17 to open questions OQ-8, OQ-6, and OQ-7. |
 | 2026-12-21 | Added A-18 (X32 emulator fidelity), partially validated from its source code. |
+| 2026-12-21 | A-01 and A-09: added evidence from the Windows development machine (Python 3.12.10, also 3.15.3). |
