@@ -459,6 +459,12 @@ class Engine:
             return
 
         plan = self.guard.plan(address, kind, current, s.delta_db, origin, now)
+        partner = None
+        if channel is not None:
+            problem, partner = self._partner_plan(channel, band, current, plan, origin, now)
+            if problem:
+                proposal["note"] = problem
+                return
         label = (
             f"the main mix volume" if kind == "fader"
             else f"{hz_text(s.centre_hz)} {where}"
@@ -466,7 +472,7 @@ class Engine:
         self._labels[address] = label
         proposal.update(
             address=address, _kind=kind, _current=current, _label=label, _centre=s.centre_hz,
-            _channel=channel,
+            _channel=channel, _partner=partner,
             can_apply=plan.allowed and origin != Origin.AUTO,
             auto=origin == Origin.AUTO,
         )
@@ -480,6 +486,39 @@ class Engine:
             proposal["note"] = plan.reason
         proposal["_plan"] = plan
         proposal["_auto_ok"] = origin == Origin.AUTO
+
+    def _partner_plan(self, channel: int, band: int, current: float, plan: Plan,
+                      origin: Origin, now: float) -> tuple[str, Optional[tuple]]:
+        """For a linked pair: (refusal, None), or ("", the partner's write) if any.
+
+        The partner's band must match the leader's, and its own plan must allow
+        landing on the same value, so neither channel goes past its limits.
+        """
+        partner = self.channel_help.partner_of(channel)
+        if partner is None:
+            return "", None
+        differ = (f"Ch {channel} and Ch {partner} have different EQ, so the app won't change "
+                  f"them. Make them match on the board.")
+        me, other = f"/ch/{channel:02d}", f"/ch/{partner:02d}"
+        values = [self._raw(f"{base}{tail}") for tail in (f"/eq/{band}/type", f"/eq/{band}/f", "/eq/on")
+                  for base in (me, other)]
+        other_address = f"{other}/eq/{band}/g"
+        other_raw = self._raw(other_address)
+        if other_raw is None or any(v is None for v in values):
+            return differ, None
+        my_type, its_type, my_f, its_f, my_on, its_on = values
+        if int(my_type) != int(its_type) or int(my_on) != int(its_on) \
+                or abs(eq_freq_to_hz(my_f) / eq_freq_to_hz(its_f) - 1.0) > 0.01:
+            return differ, None
+        if not plan.allowed:
+            return "", None
+        other_db = eq_gain_to_db(other_raw)
+        other_plan = self.guard.plan(other_address, "eq", other_db, plan.new_db - other_db, origin, now)
+        if not other_plan.allowed or abs(other_plan.new_db - plan.new_db) > 0.01:
+            if abs(other_db - current) > 0.05 or not other_plan.reason:
+                return differ, None
+            return other_plan.reason, None
+        return "", (other_address, other_db, other_raw, other_plan)
 
     # ------------------------------------------------------------------ writing
 
@@ -495,16 +534,13 @@ class Engine:
         new_raw = db_to_fader(plan.new_db) if kind == "fader" else db_to_eq_gain(plan.new_db)
         self.client.set(address, float(new_raw))
         self.guard.commit(address, current, before_raw, plan.new_db, now)
-        channel = proposal.get("_channel")
-        if channel is not None:
-            partner = self.channel_help.partner_of(channel)
-            if partner is not None:  # a linked pair: both channels get the same value
-                other = f"/ch/{partner:02d}" + address[len(f"/ch/{channel:02d}"):]
-                other_raw = self._raw(other)
-                if other_raw is not None:
-                    self.client.set(other, float(new_raw))
-                    self.guard.commit(other, eq_gain_to_db(other_raw), other_raw, plan.new_db, now)
-            self.channel_help.forget(channel, now)
+        partner = proposal.get("_partner")
+        if partner is not None:  # a linked pair: both channels get the same value
+            other, other_db, other_raw, other_plan = partner
+            self.client.set(other, float(new_raw))
+            self.guard.commit(other, other_db, other_raw, other_plan.new_db, now)
+        if proposal.get("_channel") is not None:
+            self.channel_help.forget(proposal["_channel"], now)
         verb = "lowered" if plan.applied_db < 0 else "raised"
         what = f"{proposal['_label']} by {abs(plan.applied_db):g} dB (now {plan.new_db:+g} dB)"
         reason = proposal.get("title", "")

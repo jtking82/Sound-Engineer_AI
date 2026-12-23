@@ -67,10 +67,14 @@ class Rig:
 
     def band_at_125(self, n):
         """Make band 1 a parametric band at 125 Hz, 0 dB (it starts as a low cut)."""
+        self.set_band(n, 1, 125)
+
+    def set_band(self, n, band, hz, gain_db=0.0):
+        """A parametric band, set on the console before the app reads it."""
         with self.sim._lock:
-            self.sim.state[f"/ch/{n:02d}/eq/1/type"] = 2
-            self.sim.state[f"/ch/{n:02d}/eq/1/f"] = hz_to_eq_freq(125)
-            self.sim.state[f"/ch/{n:02d}/eq/1/g"] = 0.5
+            self.sim.state[f"/ch/{n:02d}/eq/{band}/type"] = 2
+            self.sim.state[f"/ch/{n:02d}/eq/{band}/f"] = xc.encode(f"eq{band}_f", hz)[1]
+            self.sim.state[f"/ch/{n:02d}/eq/{band}/g"] = db_to_eq_gain(gain_db)
 
     def writes(self, prefix=""):
         return [w for w in list(self.sim.received) if w[0].startswith(prefix)]
@@ -313,3 +317,37 @@ def test_hands_off_during_a_visit_gives_the_analyser_back_at_once(make_rig):
     before = len(rig.writes("/ch/")), len(rig.writes("/-prefs/rta"))
     time.sleep(2)
     assert (len(rig.writes("/ch/")), len(rig.writes("/-prefs/rta"))) == before
+
+
+def muddy_keys(rig, partner_gain_db):
+    """Keys L/R with band 2 at 250 Hz on both, and too much 250 Hz on Keys L."""
+    rig.set_band(7, 2, 250)
+    rig.set_band(8, 2, 250, partner_gain_db)
+    rig.sim.channel_tone[7] = {250: 12.0}
+    rig.confirm({7: "keys"})
+    assert wait_for(lambda: rig.suggestion("ch7:cut250"), timeout=30)
+
+
+def test_an_approved_cut_on_a_pair_writes_both_through_their_own_plans(make_rig):
+    rig = make_rig(mode="suggest")
+    muddy_keys(rig, 0.0)
+    s = rig.suggestion("ch7:cut250")
+    assert s["can_apply"] is True and s["button"] == "Cut 250 Hz on Ch 7 Keys by 2 dB"
+    assert rig.engine.apply("ch7:cut250") == (True, "")
+    for n in (7, 8):
+        address = f"/ch/{n:02d}/eq/2/g"
+        assert wait_for(lambda: eq_gain_to_db(rig.sim.state[address]) == pytest.approx(-2.0))
+        assert rig.engine.guard.baseline(address) == pytest.approx(0.0)  # each has its own record
+
+
+def test_a_pair_whose_eqs_differ_is_not_changed(make_rig):
+    rig = make_rig(mode="suggest")
+    muddy_keys(rig, -6.0)  # someone set Keys R on its own
+    s = rig.suggestion("ch7:cut250")
+    differ = ("Ch 7 and Ch 8 have different EQ, so the app won't change them. "
+              "Make them match on the board.")
+    assert s["can_apply"] is False and s["note"] == differ
+    assert rig.engine.apply("ch7:cut250") == (False, differ)
+    rig.engine.set_mode("auto")
+    time.sleep(1.5)
+    assert rig.writes("/ch/07/eq") == [] and rig.writes("/ch/08/eq") == []
