@@ -1,0 +1,293 @@
+"""Borrow the console's analyser to listen to one channel at a time.
+
+The X32 has a single real-time analyser (RTA). While channel help is on, this
+points it at each channel in turn (post EQ), averages a few seconds of frames
+and hands the reading back. The console's own setting is saved first and put
+back afterwards. A person always wins: if they pick another spectrum, the saved
+setting is forgotten and nothing is borrowed for a while.
+
+One lock guards the state. It is never held while waiting for the console to
+answer, because the client's receive thread delivers ``console_reported``.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+from typing import Callable, Optional
+
+from ai.channel_judge import group_rta
+from app.channel_bank import RTA_POSITION, RTA_SOURCE
+from mixer import x32_meters as xm
+from mixer.x32_client import OFFLINE_AFTER_SECONDS, X32Client
+
+log = logging.getLogger(__name__)
+
+POST_EQ = 1
+READ_TIMEOUT = 0.5
+# A dropped console is only noticed after OFFLINE_AFTER_SECONDS, so it may not
+# have received anything sent during that time.
+UNCONFIRMED_SECONDS = OFFLINE_AFTER_SECONDS + 10.0
+
+
+class RtaListener:
+    def __init__(
+        self,
+        get_client: Callable[[], Optional[X32Client]],
+        get_feed: Callable[[], Optional[xm.MeterFeed]],
+        settle_s: float = 1.5,
+        dwell_s: float = 4.0,
+        resume_after_s: float = 180.0,
+    ) -> None:
+        self._get_client = get_client
+        self._get_feed = get_feed
+        self.settle_s = settle_s
+        self.dwell_s = dwell_s
+        self.resume_after_s = resume_after_s
+
+        self._lock = threading.Lock()
+        self._saved: Optional[tuple[int, int]] = None  # (source, position); set while borrowing
+        self._sent: list[tuple[float, int]] = []  # (when, source) set during this borrow
+        # (sources we may have left the console on, the setting to put back)
+        self._left: Optional[tuple[set[int], tuple[int, int]]] = None
+        self._lost = False  # the console dropped off while borrowing
+        self._channel: Optional[int] = None  # being visited, or next in line
+        self._started: Optional[float] = None  # start of the current visit
+        self._frames: list[list[float]] = []
+        self._button = False
+        self._hands_off = False
+        self._hold_until: Optional[float] = None
+        self._generation = 0  # bumped by anything that makes an ongoing read stale
+
+    # ------------------------------------------------------------------ the loop
+
+    def tick(self, now: float, channels: list[int]) -> Optional[tuple[int, list[float]]]:
+        """Carry the visits on. Returns (channel, reading) when a visit finishes."""
+        client = self._get_client()
+        with self._lock:
+            if client is None or not client.online:
+                if self._saved is not None:
+                    self._lost = True
+                    self._started = None
+                return None
+            if self._blocked(now) is not None:
+                return None
+            need_read = self._lost or (self._saved is None and bool(channels))
+            generation = self._generation
+
+        if need_read:
+            current = self._read(client)
+            if current is None:
+                return None
+            with self._lock:
+                if generation != self._generation:
+                    return None
+                self._adopt(current)
+
+        if not channels:
+            self.release()
+            return None
+
+        with self._lock:
+            if generation != self._generation or self._saved is None or self._lost:
+                return None
+            if self._channel not in channels:
+                self._channel = channels[0]
+                self._started = None
+            if self._started is None:
+                self._visit(client, now)
+                return None
+            elapsed = now - self._started
+            if elapsed < self.settle_s:
+                return None
+            feed = self._get_feed()
+            frame = None if feed is None else feed.frame(xm.RTA)
+            if frame is not None:
+                self._frames.append(frame)
+            if elapsed < self.settle_s + self.dwell_s:
+                return None
+            result = None
+            if self._frames:
+                result = (self._channel, group_rta(_power_average(self._frames)))
+            self._channel = channels[(channels.index(self._channel) + 1) % len(channels)]
+            self._visit(client, now)
+            return result
+
+    # ------------------------------------------------------------------ people
+
+    def pause(self, on: bool) -> None:
+        """The Pause button."""
+        with self._lock:
+            self._button = bool(on)
+            self._generation += 1
+        if on:
+            self.release()
+
+    def hands_off(self, on: bool) -> None:
+        """Hands off: put the setting back at once, then borrow nothing."""
+        with self._lock:
+            self._hands_off = bool(on)
+            self._generation += 1
+        if on:
+            self.release()
+
+    def person_used_rta(self, now: float) -> None:
+        """Someone chose a spectrum: leave it as they set it and wait."""
+        with self._lock:
+            self._person(now)
+
+    def console_reported(self, address: str, value: int, now: float) -> None:
+        """The console sent its analyser source or position."""
+        with self._lock:
+            if self._saved is None or self._lost or not self._sent:
+                return
+            if address == RTA_SOURCE:
+                expected = self._sent[-1][1]
+            elif address == RTA_POSITION:
+                expected = POST_EQ
+            else:
+                return
+            if value == expected:
+                return
+            left = ({s for _, s in self._sent}, self._saved)
+            self._person(now)
+            if address == RTA_POSITION:  # the source is still the one we borrowed
+                self._left = left
+
+    # ------------------------------------------------------------------ release
+
+    def release(self, restore: bool = True) -> None:
+        """Stop borrowing and, unless told not to, put the console's setting back."""
+        client = self._get_client()
+        with self._lock:
+            self._generation += 1
+            self._started = None
+            if self._saved is None:
+                return
+            if not restore:
+                self._forget()
+                return
+            online = client is not None and client.online
+            if online and not self._lost:
+                self._restore(client, self._saved)
+                return
+            # Remembered so that a borrowed channel is never later saved as the setting.
+            self._left = ({s for _, s in self._sent}, self._saved)
+            self._forget()
+            if not online:
+                log.warning("Cannot reach the console to put its analyser back")
+                return
+        # Back after a drop: only restore if the console is still where we left it.
+        current = self._read(client)
+        with self._lock:
+            # _left is gone if a person chose a spectrum, or a tick took over, meanwhile.
+            if current is None or self._left is None:
+                return
+            sources, saved = self._left
+            self._left = None
+            if current[0] in sources:
+                self._restore(client, saved)
+
+    def state(self, now: float) -> dict:
+        client = self._get_client()
+        with self._lock:
+            paused = self._blocked(now)
+            if paused is None and (client is None or not client.online):
+                paused = "offline"
+            listening = paused is None and self._started is not None
+            resume = None
+            if paused == "spectrum":
+                resume = math.ceil(self._hold_until - now)
+            return {
+                "listening": listening,
+                "channel": self._channel if listening else None,
+                "paused": paused,
+                "resume_in_s": resume,
+            }
+
+    # ------------------------------------------------------------------ internals (lock held)
+
+    def _blocked(self, now: float) -> Optional[str]:
+        if self._hands_off:
+            return "hands_off"
+        if self._button:
+            return "button"
+        if self._hold_until is not None and now < self._hold_until:
+            return "spectrum"
+        return None
+
+    def _person(self, now: float) -> None:
+        self._generation += 1
+        self._forget()
+        self._left = None
+        self._hold_until = now + self.resume_after_s
+
+    def _forget(self) -> None:
+        self._saved = None
+        self._sent = []
+        self._lost = False
+        self._started = None
+
+    def _adopt(self, current: tuple[int, int]) -> None:
+        """Take what the console says now into account, before borrowing."""
+        if self._lost:
+            self._lost = False
+            self._started = None
+            if current[0] in {s for _, s in self._sent}:
+                return  # still where we left it: keep what we saved
+            self._saved = current
+            self._sent = []
+        elif self._saved is None:
+            if self._left is not None and current[0] in self._left[0]:
+                # Still on a channel we borrowed: that is not a setting to keep.
+                source, position = self._left[1]
+                current = (source, position if current[1] == POST_EQ else current[1])
+            self._left = None
+            self._saved = current
+            self._sent = []
+
+    def _visit(self, client: X32Client, now: float) -> None:
+        source = 1 + self._channel
+        self._started = now
+        self._frames = []
+        self._sent = [(t, s) for t, s in self._sent if now - t < UNCONFIRMED_SECONDS]
+        self._sent.append((now, source))
+        self._write(client, RTA_POSITION, POST_EQ)
+        self._write(client, RTA_SOURCE, source)
+
+    def _restore(self, client: X32Client, saved: tuple[int, int]) -> None:
+        self._write(client, RTA_SOURCE, saved[0])
+        self._write(client, RTA_POSITION, saved[1])
+        self._forget()
+
+    # ------------------------------------------------------------------ console
+
+    @staticmethod
+    def _write(client: X32Client, address: str, value: int) -> None:
+        try:
+            client.set(address, value)
+        except (OSError, RuntimeError):
+            log.warning("Could not set %s on the console", address, exc_info=True)
+
+    @staticmethod
+    def _read(client: X32Client) -> Optional[tuple[int, int]]:
+        """The console's analyser (source, position). Call without the lock."""
+        try:
+            source = client.get(RTA_SOURCE, timeout=READ_TIMEOUT)
+            position = client.get(RTA_POSITION, timeout=READ_TIMEOUT)
+            # Replies also reach console_reported, on the receive thread. One more
+            # round trip makes sure that has happened before anything is set.
+            client.get("/info", timeout=READ_TIMEOUT)
+            if not source or not position:
+                return None
+            return int(source[0]), int(position[0])
+        except (OSError, RuntimeError, TypeError, ValueError):
+            log.warning("Could not read the console's analyser setting", exc_info=True)
+            return None
+
+
+def _power_average(frames: list[list[float]]) -> list[float]:
+    """Average dB frames bin by bin, as power."""
+    return [10.0 * math.log10(sum(10.0 ** (v / 10.0) for v in bins) / len(frames))
+            for bins in zip(*frames)]
