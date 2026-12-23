@@ -143,8 +143,9 @@ function render(s) {
   section("suggestions", [s.suggestions, s.mode], () => renderSuggestions(s));
   section("mixes", s.mixes.map((m) => [m.key, m.label, m.fader_db, m.on]), () => renderMixes(s.mixes));
   const channels = s.channel_help ? s.channel_help.channels : [];  // missing on an older app
-  section("undo", [s.mixes.map((m) => m.app_changes), channels.map((c) => [c.n, c.kind_label, c.changes])],
-    () => renderUndo(s.mixes, channels));
+  section("undo", [s.can_undo, s.mixes.map((m) => m.app_changes),
+                   channels.map((c) => [c.n, c.kind_label, c.changes])],
+    () => renderUndo(s.can_undo, s.mixes, channels));
   section("channels", [s.channel_help || null, showAllChannels], () => renderChannels(s.channel_help));
   offerSetup(s.channel_help);
   section("events", s.events.map((e) => [e.time, e.text]), () => renderEvents(s.events));
@@ -244,10 +245,10 @@ function renderMixes(mixes) {
   }
 }
 
-function renderUndo(mixes, channels) {
+function renderUndo(canUndo, mixes, channels) {
   const changes = mixes.flatMap((m) => m.app_changes).concat(channels.flatMap((c) =>
     c.changes.map((change) => ({ what: channelTitle(c) + " at " + change.what, delta_db: change.delta_db }))));
-  $("#undo").hidden = changes.length === 0;
+  $("#undo").hidden = !canUndo;  // there may be no dB rows, e.g. only a low cut
   $("#undo-list").replaceChildren(...changes.map((c) =>
     el("li", { text: c.what.charAt(0).toUpperCase() + c.what.slice(1) + ": " +
       (c.delta_db > 0 ? "up " : "down ") + Math.abs(c.delta_db).toFixed(1) + " dB" })));
@@ -279,7 +280,7 @@ function renderSim(s) {
 // ---------------------------------------------------------------- channels
 
 const CHANNEL_STATUS = {
-  listening: ["Listening", ""], right: ["Sounds right", "good"], suggestion: ["Suggestion", "warn"],
+  listening: ["Listening", ""], waiting: ["Not heard yet", ""], right: ["Sounds right", "good"], suggestion: ["Suggestion", "warn"],
   quiet: ["Quiet", ""], leave_alone: ["Leave alone", ""], playback: ["Playback", ""],
 };
 const channelNumber = (c) => "Ch " + c.n + (c.partner ? " and " + c.partner : "");

@@ -372,3 +372,59 @@ def test_a_preset_on_a_stepped_console_is_not_a_hand_change_and_undo_restores_it
     assert "by hand" not in plan.reason
     assert rig.engine.revert_all()[0]
     assert wait_for(lambda: {a: rig.sim.state[a] for a in settings} == original)
+
+
+def test_put_everything_back_is_offered_for_a_settings_only_change(make_rig):
+    rig = make_rig(mode="suggest")
+    assert rig.snap()["can_undo"] is False
+    rig.engine.guard.commit_setting("/ch/05/preamp/hpon", 0, 1, rig.engine._clock())
+    assert rig.snap()["can_undo"] is True
+    assert all(r["changes"] == [] for r in rig.snap()["channel_help"]["channels"])
+    assert rig.engine.revert_all()[0]
+    assert rig.snap()["can_undo"] is False
+
+
+@pytest.mark.parametrize("broken", ["tick", "findings"])
+def test_a_channel_error_does_not_stop_the_main_mix(tmp_path, monkeypatch, caplog, broken):
+    engine = Engine(Settings(), SyntheticSource("balanced"), simulated=True,
+                    channels_file=tmp_path / "channels.json")
+
+    def fail(*args):
+        raise OSError("reconnecting")
+
+    monkeypatch.setattr(engine.channel_help, broken, fail)
+    engine.tick()
+    assert [f.id for f in engine._findings] == ["nomic"]
+    assert "reconnecting" in caplog.text
+
+
+def test_a_preset_is_not_offered_to_apply_under_hands_off_or_offline(make_rig, monkeypatch):
+    rig = make_rig(mode="suggest")
+    rig.confirm({5: "acoustic_guitar"})
+    rig.flatten(5)
+    assert wait_for(lambda: (rig.suggestion("preset:5") or {}).get("can_apply"))
+    rig.engine.set_hands_off(True)
+    assert wait_for(lambda: rig.suggestion("preset:5")["can_apply"] is False)
+    assert rig.suggestion("preset:5")["note"] == "Hands-off is on, so nothing will be changed."
+    rig.engine.set_hands_off(False)
+    assert wait_for(lambda: rig.suggestion("preset:5")["can_apply"] is True)
+    monkeypatch.setattr(type(rig.engine.client), "online", property(lambda self: False))
+    assert wait_for(lambda: rig.suggestion("preset:5")["can_apply"] is False)
+    assert rig.suggestion("preset:5")["note"] == \
+        "Can't read the console right now, so nothing can be changed."
+
+
+def test_a_channel_not_heard_yet_is_waiting_not_listening(make_rig):
+    rig = make_rig()  # Watch: nothing is borrowed
+    for n in (5, 9):
+        rig.set_band(n, 2, 500, -2.0)  # already shaped, so no starting EQ is on offer
+    rig.confirm({5: "acoustic_guitar", 9: "kick"})
+    assert wait_for(lambda: rig.row(5)["status"] == "waiting")
+    assert rig.row(9)["status"] == "waiting"
+    assert rig.engine.set_mode("suggest")[0]
+
+    def one_listening_the_other_waiting():
+        rows = {r["n"]: r["status"] for r in rig.snap()["channel_help"]["channels"]}
+        return sorted([rows[5], rows[9]]) == ["listening", "waiting"]
+
+    assert wait_for(one_listening_the_other_waiting)

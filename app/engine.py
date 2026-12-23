@@ -361,7 +361,10 @@ class Engine:
 
     def tick(self) -> None:
         now = self._clock()
-        self.channel_help.tick(now)  # without the lock: it may wait for the console
+        try:  # channel trouble must never stop the Main mix
+            self.channel_help.tick(now)  # without the lock: it may wait for the console
+        except Exception:
+            log.exception("channel listening failed")
         with self._lock:
             frame = self._frame
             stale = frame is None or (time.time() - frame.timestamp) > FRAME_STALE_SECONDS
@@ -373,7 +376,10 @@ class Engine:
                 )]
             else:
                 findings = self.advisor.update(frame, now)
-            findings = findings + self.channel_help.findings(now)  # even without the room mic
+            try:
+                findings = findings + self.channel_help.findings(now)  # even without the room mic
+            except Exception:
+                log.exception("channel suggestions failed")
             findings = [f for f in findings if self._dismissed.get(f.id, 0.0) <= now]
             self._findings = findings
             self._proposals = self._resolve_all(findings, now, stale)
@@ -426,12 +432,17 @@ class Engine:
         channel = int(s.target[3:]) if s.target.startswith("ch:") else None
         if s.param == "preset":  # a starting EQ: always a person's decision, never Auto
             preview = self.channel_help.preview(channel)
+            if self.guard.hands_off:
+                problem = "Hands-off is on, so nothing will be changed."
+            elif client is None or not client.online:
+                problem = "Can't read the console right now, so nothing can be changed."
+            else:
+                problem = "" if preview is not None else "Can't read this channel's EQ right now."
             proposal.update(
-                can_apply=self.mode != "monitor" and preview is not None, auto=False,
+                can_apply=self.mode != "monitor" and not problem, auto=False,
                 button="Apply starting EQ", changes=[] if preview is None else preview[1],
+                note=problem,
             )
-            if preview is None:
-                proposal["note"] = "Can't read this channel's EQ right now."
             return
         target = self.main if channel is None else self.channel_help.channel_target(channel)
         where = "on the main mix" if channel is None else f"on {target.label}"
@@ -751,6 +762,7 @@ class Engine:
                 "time": time.time(),
                 "mode": self.mode,
                 "hands_off": self.guard.hands_off,
+                "can_undo": self.guard.has_reverts(),
                 "simulated": self.simulated,
                 "headline": self._headline(analysis.signal, online, analysis.settled),
                 "console": {

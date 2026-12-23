@@ -227,6 +227,10 @@ class SafetyGuard:
     def touched(self) -> list[str]:
         return list(self._baseline_db)
 
+    def has_reverts(self) -> bool:
+        """Whether there is anything, gain or setting, to put back."""
+        return bool(self._original_raw)
+
     def take_reverts(self) -> list[tuple[str, float]]:
         """Original raw values of everything the app changed; clears the record."""
         items = list(self._original_raw.items())

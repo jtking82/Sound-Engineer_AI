@@ -479,7 +479,7 @@ class ChannelHelp:
             return "quiet"
         if self.judge.visits(e.n) >= self.judge.visits_needed:
             return "right"
-        return "listening"  # waiting for its turn
+        return "waiting"  # not heard yet
 
     def _changes(self, n: int) -> list[dict]:
         """The app's gain changes on this channel, from its starting point."""

@@ -235,3 +235,14 @@ def test_reading_back_what_undo_wrote_is_not_a_person():
     g.take_reverts()
     assert not g.note_external(gain, 0.0, 0.5, now=2)
     assert not g.note_external_setting(on, 0, now=2)
+
+
+def test_has_reverts_covers_gains_and_settings():
+    guard = SafetyGuard()
+    assert not guard.has_reverts()
+    guard.commit_setting("/ch/05/preamp/hpon", 0, 1, 0.0)
+    assert guard.has_reverts()
+    guard.take_reverts()
+    assert not guard.has_reverts()
+    guard.commit("/ch/05/eq/2/g", 0.0, 0.5, -1.0, 0.0)
+    assert guard.has_reverts()
