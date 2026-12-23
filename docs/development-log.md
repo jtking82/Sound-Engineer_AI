@@ -73,3 +73,59 @@ The displayed values are relative raw FFT levels. They are not calibrated dB SPL
 5. Add visualization.
 6. Later integrate the UMIK-1 measurement microphone and investigate calibration.
 7. Begin read-only X32 OSC communication after the audio-analysis foundation is established.
+
+
+## Live dashboard and Mixer
+
+**Status:** Implemented and tested against a simulated X32; not yet run on a real console  
+**Branch:** `feature/live-dashboard`
+
+### What was added
+
+- A booth web app (standard-library HTTP server, plain HTML, CSS and JavaScript, works offline) that an iPad can open.
+- A Dashboard that listens to the room microphone, compares octave bands with a target curve, and runs in Watch, Suggest or Auto mode through a safety guard with hard limits.
+- An OSC client for the X32 (`/xremote` keep-alive, change notifications) and an in-memory simulated console that speaks real OSC, so everything can be tested without hardware.
+- A Mixer page: 32 channel strips (name, colour, fader, mute, meter, compressor reduction), main and stream strips, a 100-bin spectrum with peak hold, and a detail panel for the selected channel with preamp gain, a four-band EQ curve with draggable points, and compressor controls.
+
+### Decisions
+
+- Python engine on a booth computer plus a web page, because it has to run on Linux, Mac and iPad.
+- Auto mode is never remembered between sessions.
+- Preamp gain is locked by default, limited in step and in total drift, and resolved through the console's input routing. Phantom power is not offered.
+- Channel fader moves made by people are not treated as external changes to the main mix, so they do not pause Auto.
+- Meter data (`/meters/...` blobs) is handled separately from settings so it can never be mistaken for a parameter.
+
+### Protocol notes
+
+Taken from the unofficial X32 OSC protocol document and checked against its worked examples:
+
+- Meters: `/meters/1` is 96 floats (32 inputs, 32 gate reductions, 32 dynamics reductions). `/meters/2` is 49 floats (16 buses, 6 matrices, main L, main R, mono, then dynamics). Floats are little-endian linear amplitude.
+- `/meters/15` is 100 little-endian int16 values; dB is value / 256, over 100 log-spaced bins from 20 Hz to 18.66 kHz.
+- Preamp gain is `/headamp/000-127/gain` from -12 to +60 dB in 0.5 dB steps (0-31 local, 32-79 AES50-A, 80-127 AES50-B).
+
+### Not verified on real hardware
+
+RTA layout and whether it needs the RTA screen open, the gain-reduction scale, the EQ Q direction, the preamp mapping, and the meter request form. See the README.
+
+### Next steps
+
+1. Run against the real X32 with Hands off on and compare each value with the console's screen.
+2. Add gate and low-cut controls to the Mixer.
+3. Calibrate the UMIK-1 and tune the target curve in the room.
+
+### Merged from the first version of the dashboard
+
+An earlier, smaller version of the same app existed on GitHub as `feature/live-dashboard`. It was compared with this one. This version already did everything it did, and the console value conversions were identical in both (the old version's scale tests pass unchanged against this one). What was kept from it:
+
+- `setup.sh` and `start.sh`, and the printable startup guide (rewritten for the current screens, with the source in `docs/startup-guide.html`).
+- A record of every event in `logs/changes.jsonl`.
+- No automatic changes while Main is muted.
+- `pyproject.toml` so `pytest` works from the project folder.
+
+Its keep-alive fix (ask the console for `/status` so a quiet console still looks connected) was not needed: this version already sends `/info` every 8 seconds and the console answers it. The old tip was kept as the branch `archive/live-dashboard-v1` before `feature/live-dashboard` was replaced; it can be deleted once nothing more is needed from it.
+
+### Order of service on the Dashboard
+
+Brought the read-only Planning Center code from `feature/service-order-display` into the booth app instead of running a second server: `planning_center/` (client, parsing, offline cache), `app/service_state.py`, `app/service_sync.py` and `app/service_demo.py`, plus `app/pco_settings.py` for `.env`. The panel is `app/static/service.js` and `service.css`; endpoints are `GET /api/service` and `POST /api/service_step` (Previous/Next, refused while following Services LIVE, no PIN needed because it only moves a marker on the screens). The practice-room buttons moved below it. Added `httpx` to the requirements.
+
+Checked read-only against the real Planning Center: the next plan's headers, items, songs and keys parse as the code expects. Not yet checked: Services LIVE, which needs the booth computer's own token.

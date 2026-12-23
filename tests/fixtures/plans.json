@@ -1,0 +1,97 @@
+{
+  "data": [
+    {
+      "type": "Plan",
+      "id": "5001",
+      "attributes": {
+        "title": "Sample Sunday",
+        "series_title": "Sample Series",
+        "sort_date": "2026-12-20T15:00:00Z",
+        "dates": ""
+      },
+      "relationships": {
+        "plan_times": {
+          "data": [
+            {
+              "type": "PlanTime",
+              "id": "6001"
+            },
+            {
+              "type": "PlanTime",
+              "id": "6002"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Plan",
+      "id": "5002",
+      "attributes": {
+        "title": null,
+        "series_title": null,
+        "sort_date": "2026-12-24T14:00:00Z",
+        "dates": ""
+      },
+      "relationships": {
+        "plan_times": {
+          "data": [
+            {
+              "type": "PlanTime",
+              "id": "6003"
+            },
+            {
+              "type": "PlanTime",
+              "id": "6004"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "included": [
+    {
+      "type": "PlanTime",
+      "id": "6001",
+      "attributes": {
+        "time_type": "other",
+        "starts_at": "2026-12-20T13:00:00Z",
+        "ends_at": "2026-12-20T14:00:00Z",
+        "name": null
+      }
+    },
+    {
+      "type": "PlanTime",
+      "id": "6002",
+      "attributes": {
+        "time_type": "service",
+        "starts_at": "2026-12-20T15:00:00Z",
+        "ends_at": "2026-12-20T16:00:00Z",
+        "name": null
+      }
+    },
+    {
+      "type": "PlanTime",
+      "id": "6003",
+      "attributes": {
+        "time_type": "service",
+        "starts_at": "2026-12-24T14:00:00Z",
+        "ends_at": "2026-12-24T15:30:00Z",
+        "name": null
+      }
+    },
+    {
+      "type": "PlanTime",
+      "id": "6004",
+      "attributes": {
+        "time_type": "service",
+        "starts_at": "2026-12-24T16:00:00Z",
+        "ends_at": "2026-12-24T17:30:00Z",
+        "name": null
+      }
+    }
+  ],
+  "meta": {
+    "total_count": 2
+  }
+}

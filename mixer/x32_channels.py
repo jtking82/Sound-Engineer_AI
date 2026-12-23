@@ -1,0 +1,210 @@
+"""Channel strip parameters of the X32: addresses, value conversions, preamp mapping.
+
+Every range below comes from the unofficial X32 OSC protocol document. The
+console sends and accepts most parameters as floats between 0.0 and 1.0
+("linf" = linear scale, "logf" = logarithmic scale between the two limits).
+Enumerations (such as the compressor ratio) are plain integers.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+from typing import Optional
+
+from mixer.x32_values import db_to_eq_gain, db_to_fader, eq_gain_to_db, fader_to_db, hz_to_eq_freq, eq_freq_to_hz
+
+CHANNELS = range(1, 33)
+EQ_BANDS = range(1, 5)  # channels have four EQ bands (buses have six)
+
+COLOR_NAMES = ["off", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+EQ_TYPES = ["Low cut", "Low shelf", "Parametric", "Vintage", "High shelf", "High cut"]
+RATIOS = [1.1, 1.3, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.0, 10.0, 20.0, 100.0]
+
+# Headamp (preamp) gain range of the X32, in dB.
+GAIN_MIN_DB, GAIN_MAX_DB = -12.0, 60.0
+GAIN_STEP_DB = 0.5
+
+
+def clamp01(v: float) -> float:
+    return min(max(float(v), 0.0), 1.0)
+
+
+def lin_to_float(x: float, lo: float, hi: float) -> float:
+    return clamp01((x - lo) / (hi - lo))
+
+
+def float_to_lin(v: float, lo: float, hi: float) -> float:
+    return lo + (hi - lo) * clamp01(v)
+
+
+def log_to_float(x: float, lo: float, hi: float) -> float:
+    return clamp01(math.log(x / lo) / math.log(hi / lo))
+
+
+def float_to_log(v: float, lo: float, hi: float) -> float:
+    return lo * (hi / lo) ** clamp01(v)
+
+
+def ch(n: int) -> str:
+    return f"/ch/{n:02d}"
+
+
+# ----------------------------------------------------------------------------- preamp mapping
+
+ROUTING_ADDRESSES = [f"/config/routing/IN/{a}-{a + 7}" for a in (1, 9, 17, 25)]
+
+
+@dataclass(frozen=True)
+class PreampRoute:
+    index: int  # headamp number, 0 to 127
+    label: str  # plain-language description of where the signal comes from
+
+    @property
+    def gain_address(self) -> str:
+        return f"/headamp/{self.index:03d}/gain"
+
+
+def preamp_route(source: Optional[int], routing: dict[int, int]) -> Optional[PreampRoute]:
+    """Which preamp feeds a channel, or None if it cannot be worked out safely.
+
+    ``source`` is the channel's ``config/source`` (1 to 32 means logical input
+    In01 to In32). ``routing`` maps each block of eight logical inputs
+    (0 for In01-08 ... 3 for In25-32) to its ``/config/routing/IN`` value:
+
+        0-3   local XLR inputs 1-8, 9-16, 17-24, 25-32
+        4-9   AES50 port A, inputs 1-8 ... 41-48
+        10-15 AES50 port B, inputs 1-8 ... 41-48
+        16+   card or user routing (no preamp gain is offered for these)
+
+    Headamp numbers: 000-031 local, 032-079 AES50-A, 080-127 AES50-B.
+    """
+    if source is None or not 1 <= source <= 32:
+        return None
+    block, position = divmod(source - 1, 8)
+    value = routing.get(block)
+    if value is None:
+        return None
+    if 0 <= value <= 3:
+        number = value * 8 + position
+        return PreampRoute(number, f"local input {number + 1}")
+    if 4 <= value <= 9:
+        number = (value - 4) * 8 + position
+        return PreampRoute(32 + number, f"AES50 port A input {number + 1}")
+    if 10 <= value <= 15:
+        number = (value - 10) * 8 + position
+        return PreampRoute(80 + number, f"AES50 port B input {number + 1}")
+    return None
+
+
+# ----------------------------------------------------------------------------- controls
+
+_EQ_PARAM = re.compile(r"^eq([1-4])_(f|g|q)$")
+
+
+class ParamError(ValueError):
+    """The page asked for something that is not a valid change."""
+
+
+def _number(value) -> float:
+    if isinstance(value, bool):
+        raise ParamError("That is not a number.")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ParamError("That is not a number.") from None
+    if math.isnan(number) or math.isinf(number):
+        raise ParamError("That is not a number.")
+    return number
+
+
+def _in_range(value, lo: float, hi: float, name: str) -> float:
+    number = _number(value)
+    if not lo <= number <= hi:
+        raise ParamError(f"{name} must be between {lo:g} and {hi:g}.")
+    return number
+
+
+def encode(param: str, value, fader_ceiling_db: float = 5.0) -> tuple[str, object]:
+    """A control name and friendly value to (address below /ch/NN or a bus, OSC value)."""
+    if param == "fader":
+        db = min(max(_number(value), -90.0), fader_ceiling_db)
+        return "/mix/fader", float(db_to_fader(db))
+    if param == "mute":
+        return "/mix/on", 0 if bool(value) else 1
+    if param == "pan":
+        return "/mix/pan", float(lin_to_float(_in_range(value, -100, 100, "Pan"), -100.0, 100.0))
+    if param == "eq_on":
+        return "/eq/on", 1 if bool(value) else 0
+    match = _EQ_PARAM.match(param)
+    if match:
+        band, kind = match.group(1), match.group(2)
+        if kind == "f":
+            return f"/eq/{band}/f", float(hz_to_eq_freq(_in_range(value, 20, 20000, "Frequency")))
+        if kind == "g":
+            return f"/eq/{band}/g", float(db_to_eq_gain(_in_range(value, -15, 15, "Gain")))
+        q = _in_range(value, 0.3, 10, "Q")  # the console's Q scale runs from 10 (value 0) down to 0.3
+        return f"/eq/{band}/q", float(log_to_float(q, 10.0, 0.3))
+    if param == "dyn_on":
+        return "/dyn/on", 1 if bool(value) else 0
+    if param == "dyn_thr":
+        return "/dyn/thr", float(lin_to_float(_in_range(value, -60, 0, "Threshold"), -60.0, 0.0))
+    if param == "dyn_ratio":
+        index = int(_in_range(value, 0, len(RATIOS) - 1, "Ratio"))
+        return "/dyn/ratio", index
+    if param == "dyn_knee":
+        return "/dyn/knee", float(lin_to_float(_in_range(value, 0, 5, "Knee"), 0.0, 5.0))
+    if param == "dyn_mgain":
+        return "/dyn/mgain", float(lin_to_float(_in_range(value, 0, 24, "Makeup gain"), 0.0, 24.0))
+    if param == "dyn_attack":
+        return "/dyn/attack", float(lin_to_float(_in_range(value, 0, 120, "Attack"), 0.0, 120.0))
+    if param == "dyn_release":
+        return "/dyn/release", float(log_to_float(_in_range(value, 5, 4000, "Release"), 5.0, 4000.0))
+    raise ParamError("That control does not exist.")
+
+
+FADER_PARAMS = {"fader", "mute"}
+CHANNEL_ONLY_PARAMS = {"pan", "eq_on", "dyn_on", "dyn_thr", "dyn_ratio", "dyn_knee",
+                       "dyn_mgain", "dyn_attack", "dyn_release"}
+
+
+def is_valid_param(param: str) -> bool:
+    return param in FADER_PARAMS or param in CHANNEL_ONLY_PARAMS or bool(_EQ_PARAM.match(param))
+
+
+# ----------------------------------------------------------------------------- reading
+
+def decode_fader(raw) -> Optional[float]:
+    return None if raw is None else round(fader_to_db(raw), 1)
+
+
+def decode_eq_band(get, base: str, band: int) -> dict:
+    """Read one EQ band using ``get(address) -> raw or None``."""
+    f, g, q, kind = (get(f"{base}/eq/{band}/{x}") for x in ("f", "g", "q", "type"))
+    return {
+        "band": band,
+        "type": None if kind is None else int(kind),
+        "type_name": None if kind is None or not 0 <= int(kind) < len(EQ_TYPES) else EQ_TYPES[int(kind)],
+        "f": None if f is None else round(eq_freq_to_hz(f), 1),
+        "g": None if g is None else round(eq_gain_to_db(g), 2),
+        "q": None if q is None else round(float_to_log(q, 10.0, 0.3), 2),
+    }
+
+
+def decode_dynamics(get, base: str) -> dict:
+    def number(name, fn):
+        raw = get(f"{base}/dyn/{name}")
+        return None if raw is None else fn(raw)
+
+    ratio = get(f"{base}/dyn/ratio")
+    return {
+        "on": None if get(f"{base}/dyn/on") is None else bool(get(f"{base}/dyn/on")),
+        "thr": number("thr", lambda v: round(float_to_lin(v, -60.0, 0.0), 1)),
+        "ratio_index": None if ratio is None else int(ratio),
+        "ratio": None if ratio is None or not 0 <= int(ratio) < len(RATIOS) else RATIOS[int(ratio)],
+        "knee": number("knee", lambda v: round(float_to_lin(v, 0.0, 5.0), 1)),
+        "mgain": number("mgain", lambda v: round(float_to_lin(v, 0.0, 24.0), 1)),
+        "attack": number("attack", lambda v: round(float_to_lin(v, 0.0, 120.0))),
+        "release": number("release", lambda v: round(float_to_log(v, 5.0, 4000.0))),
+    }

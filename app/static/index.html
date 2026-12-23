@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Sound booth</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/mixer.css">
+  <link rel="stylesheet" href="/static/service.css">
+</head>
+<body>
+  <div id="lost" class="banner bad" role="alert" hidden>Lost contact with the app. Trying again.</div>
+  <div id="handsoff-banner" class="banner bad" role="status" hidden>
+    Hands off is on. The app will not change anything on the console.
+  </div>
+
+  <header class="top">
+    <h1>Sound booth</h1>
+    <nav class="tabs" role="tablist" aria-label="Pages">
+      <button type="button" role="tab" id="tab-dash" data-view="dash" aria-selected="true" aria-controls="view-dash">Dashboard</button>
+      <button type="button" role="tab" id="tab-mixer" data-view="mixer" aria-selected="false" aria-controls="view-mixer">Mixer</button>
+    </nav>
+    <div class="pills">
+      <span id="pill-console" class="pill"></span>
+      <span id="pill-mic" class="pill"></span>
+      <span id="pill-sim" class="pill" hidden><i class="dot warn"></i>Practice room, not the real console</span>
+    </div>
+    <div class="top-actions">
+      <button id="btn-handsoff" class="handsoff" type="button" aria-pressed="false">Hands off</button>
+      <button id="btn-settings" type="button">Settings</button>
+    </div>
+  </header>
+
+  <main class="layout" id="view-dash" role="tabpanel" aria-labelledby="tab-dash">
+    <section class="hear" aria-labelledby="status-text">
+      <p id="status-text" class="status" aria-live="polite">Starting</p>
+      <div class="readout">
+        <span id="level-num" class="num">&ndash;</span>
+        <span id="level-unit" class="unit"></span>
+      </div>
+      <div id="ladder" class="ladder" role="group" aria-label="Tone of the room, one column for each pitch range"></div>
+      <p class="legend">Lit bars above the line mean too much in that pitch range. Bars below the line mean too little.</p>
+    </section>
+
+    <section class="todo" aria-labelledby="h-todo">
+      <h2 id="h-todo">What to change</h2>
+      <ul id="suggestions" class="rows"></ul>
+    </section>
+
+    <section class="control" aria-labelledby="h-mode">
+      <h2 id="h-mode">How much should the app do?</h2>
+      <div id="modes" class="modes" role="radiogroup" aria-labelledby="h-mode">
+        <button type="button" role="radio" data-mode="monitor">Watch</button>
+        <button type="button" role="radio" data-mode="suggest">Suggest</button>
+        <button type="button" role="radio" data-mode="auto">Auto</button>
+      </div>
+      <p id="mode-help" class="help"></p>
+
+      <h2>Volume</h2>
+      <div id="mixes" class="mixes"></div>
+
+      <div id="undo" class="undo" hidden>
+        <h2>Changed by the app</h2>
+        <ul id="undo-list" class="plain"></ul>
+        <button id="btn-revert" type="button">Put everything back</button>
+      </div>
+
+      <div id="service" class="service" aria-labelledby="h-service">
+        <h2 id="h-service">Order of service</h2>
+        <p id="svc-meta" class="svc-meta"></p>
+        <div id="svc-list" class="svc-window" role="list" tabindex="0"
+             aria-label="Order of service. Scroll to look ahead. It returns to the current item after 3 seconds."></div>
+        <p id="svc-status" class="svc-status" data-level="manual" aria-live="polite"><i class="dot"></i><span id="svc-status-text">Loading the plan</span></p>
+        <div class="svc-buttons">
+          <button id="svc-prev" type="button" disabled>Previous</button>
+          <button id="svc-next" type="button" disabled>Next</button>
+        </div>
+      </div>
+
+      <div id="sim" class="sim" hidden>
+        <h2>Practice room</h2>
+        <p class="help">Pretend the room sounds like this:</p>
+        <div id="sim-buttons" class="chips"></div>
+      </div>
+    </section>
+
+    <section class="log" aria-labelledby="h-log">
+      <h2 id="h-log">What happened</h2>
+      <ul id="events" class="plain events"></ul>
+    </section>
+  </main>
+
+
+  <main class="mixer" id="view-mixer" role="tabpanel" aria-labelledby="tab-mixer" hidden>
+    <p id="mx-notice" class="notice" role="status" hidden></p>
+
+    <section class="spectrum" aria-labelledby="h-spectrum">
+      <div class="sec-head">
+        <h2 id="h-spectrum">Spectrum</h2>
+        <label class="inline">Listening to
+          <select id="rta-source"></select>
+        </label>
+        <div class="toggle" id="rta-pos" role="radiogroup" aria-label="Where in the signal path to listen">
+          <button type="button" role="radio" data-post="false">Before EQ</button>
+          <button type="button" role="radio" data-post="true">After EQ</button>
+        </div>
+      </div>
+      <div class="spec-wrap">
+        <canvas id="spectrum" role="img" aria-label="Frequency spectrum of the selected signal, from 20 hertz to 20 kilohertz"></canvas>
+        <p id="spec-wait" class="empty">Waiting for the spectrum from the console.</p>
+      </div>
+    </section>
+
+    <section class="board" aria-labelledby="h-channels">
+      <h2 id="h-channels">Channels</h2>
+      <div class="board-row">
+        <div id="strips" class="strips" role="group" aria-label="Channels"></div>
+        <div id="masters" class="masters" role="group" aria-label="Main and stream"></div>
+      </div>
+    </section>
+
+    <section id="detail" class="detail" aria-label="Selected channel"></section>
+  </main>
+
+  <footer class="foot"><span id="where"></span></footer>
+
+  <dialog id="dlg-settings">
+    <form method="dialog" id="form-settings">
+      <h2>Settings</h2>
+      <label>X32 address
+        <input name="x32_host" inputmode="decimal" autocomplete="off" placeholder="For example 192.168.1.50">
+        <small>Find it on the X32: Setup, then Network.</small>
+      </label>
+      <label>Matrix that feeds OBS
+        <select name="stream_matrix">
+          <option>1</option><option>2</option><option>3</option>
+          <option>4</option><option>5</option><option>6</option>
+        </select>
+      </label>
+      <label>Microphone
+        <select name="mic_device" id="mic-select"></select>
+        <small>Changing the microphone needs the app to be restarted.</small>
+      </label>
+      <label>Calibration offset (dB)
+        <input name="spl_offset_db" inputmode="decimal" autocomplete="off" placeholder="Leave empty until calibrated">
+        <small>Turns the level into dB SPL. Without it the level is relative and the loudness limit is off.</small>
+      </label>
+      <label>Loudness limit (dB SPL, A-weighted)
+        <input name="level_limit_db" inputmode="decimal" autocomplete="off">
+      </label>
+      <label>PIN for making changes
+        <input name="access_pin" type="password" autocomplete="new-password" placeholder="Leave empty to keep as is">
+        <small id="pin-note"></small>
+      </label>
+      <label class="check"><input type="checkbox" name="clear_pin"> Remove the PIN</label>
+
+      <details>
+        <summary>Safety limits</summary>
+        <label>Sensitivity: how far off before it speaks up (dB)
+          <input name="tolerance_db" inputmode="decimal" autocomplete="off">
+        </label>
+        <label>How long a problem must last first (seconds)
+          <input name="persist_seconds" inputmode="decimal" autocomplete="off">
+        </label>
+        <label>Biggest automatic step (dB)
+          <input name="auto_step_db" inputmode="decimal" autocomplete="off">
+        </label>
+        <label>Time between automatic changes (seconds)
+          <input name="min_interval_s" inputmode="decimal" autocomplete="off">
+        </label>
+        <label>Most it may cut an EQ band (dB)
+          <input name="eq_max_cut_db" inputmode="decimal" autocomplete="off">
+        </label>
+        <label>Most it may boost an EQ band (dB)
+          <input name="eq_max_boost_db" inputmode="decimal" autocomplete="off">
+        </label>
+        <label>Most it may turn the volume down (dB)
+          <input name="fader_max_down_db" inputmode="decimal" autocomplete="off">
+        </label>
+        <label>Most it may turn the volume up (dB)
+          <input name="fader_max_up_db" inputmode="decimal" autocomplete="off">
+        </label>
+        <label class="check"><input type="checkbox" name="auto_boost"> Let Auto boost as well as cut</label>
+      </details>
+
+      <p id="settings-error" class="error" role="alert" hidden></p>
+      <div class="dlg-actions">
+        <button type="button" id="settings-cancel">Cancel</button>
+        <button type="submit" class="primary" id="settings-save">Save settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-auto">
+    <h2>Turn on Auto?</h2>
+    <p>The app will make small changes to the main mix by itself, one step at a time, inside the safety limits.
+       Moving any control on the main mix yourself pauses it for a minute. Hands off stops it at once.</p>
+    <div class="dlg-actions">
+      <button type="button" id="auto-cancel">Not now</button>
+      <button type="button" class="primary" id="auto-ok">Turn on Auto</button>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-pin">
+    <form method="dialog" id="form-pin">
+      <h2>Enter the PIN</h2>
+      <label>PIN
+        <input id="pin-input" type="password" autocomplete="current-password" inputmode="numeric">
+      </label>
+      <p id="pin-error" class="error" role="alert" hidden></p>
+      <div class="dlg-actions">
+        <button type="button" id="pin-cancel">Cancel</button>
+        <button type="submit" class="primary">Continue</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/static/app.js"></script>
+  <script src="/static/mixer.js"></script>
+  <script src="/static/service.js"></script>
+</body>
+</html>

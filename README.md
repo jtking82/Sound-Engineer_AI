@@ -8,7 +8,10 @@ Church Sound AI is being developed as an audio-analysis and sound-engineering as
 
 The long-term goal is to capture sound in the sanctuary, analyze audio characteristics, communicate with a digital mixing console, identify potential problems, and provide useful recommendations to the sound engineer.
 
-The project will begin with monitoring and recommendations. It will not make automatic mixer changes during early development. Any future control capability will be introduced gradually, with testing, safeguards, and human approval.
+The app runs on a computer in the booth (Linux, Mac or Windows) and serves a web page. Open that page on an iPad or any other browser on the church network. It has two parts:
+
+- **Dashboard.** Listens to the room microphone, shows whether the room sounds balanced, and works in three modes: *Watch* (only shows what it hears), *Suggest* (you tap to apply each change) and *Auto* (small changes inside strict limits, only on the main and stream mixes).
+- **Mixer.** Shows the console's channels live: names, faders, mute, meters, preamp gain, EQ and compressor, plus a spectrum like the console's own. Everything can be changed from the page, and the X32 iPad app and the console itself keep working at the same time.
 
 ## Goals
 
@@ -20,6 +23,57 @@ The project will begin with monitoring and recommendations. It will not make aut
 - Combine audio measurements with mixer information.
 - Generate practical, explainable sound-engineering recommendations.
 - Explore carefully bounded, human-approved mixer adjustments only after the analysis system is reliable.
+
+## Running it
+
+### The easy way (booth computer)
+
+A printable step-by-step guide for volunteers is in [`docs/Sound-Assistant-Startup-Guide.pdf`](docs/Sound-Assistant-Startup-Guide.pdf). In short:
+
+```bash
+./setup.sh        # once per computer: installs everything and saves the X32 address, PIN and mic
+./start.sh        # every Sunday
+./start.sh demo   # practise with a pretend X32 and room
+```
+
+Start the X32 first, then the booth computer, then open the address it prints on the iPad. Run this only on the church's private network, and set a PIN so only people who know it can change anything.
+
+### By hand
+
+```bash
+pip install -r requirements.txt
+python -m app.main --simulate    # practice room: pretend X32 and pretend room, no hardware needed
+python -m app.main               # real microphone and real X32
+python -m app.main --devices     # list audio devices
+pip install -r requirements-dev.txt && python -m pytest    # run the tests
+```
+
+| Option (saved, so only needed once) | What it does |
+| --- | --- |
+| `--x32 ADDRESS` | The X32's IP address (on the console: Setup, Network). |
+| `--mic NAME_OR_NUMBER` | The room microphone, by part of its name or its number. |
+| `--pin PIN` | PIN needed to make changes from the page (at least 4 characters). |
+| `--stream-matrix N` | The X32 matrix that feeds OBS, 1 to 6. |
+| `--save-settings` | Save the options above and exit. |
+| `--port PORT` | Page port (default 8080). |
+
+All of these can also be changed in Settings on the page. On Linux the microphone needs PortAudio: `sudo apt install libportaudio2`.
+
+Everything the app does is also written, one line per event, to `logs/changes.jsonl` while it runs.
+
+## Order of service from Planning Center
+
+The Dashboard shows the order of service above the practice-room buttons: the previous item, the current one (large) and the next one, with the song key (for example `C → D` when it changes). Scroll it to look ahead; it glides back to the current item after 3 seconds. In practice mode (`./start.sh demo`) it shows a made-up plan, so nothing needs to be set up to try it.
+
+The app only **reads** the plan. It never reads people, rosters or assignments, and never writes to Planning Center.
+
+To connect it for real, on the booth computer only:
+
+1. Sign in to Planning Center and create a Personal Access Token at <https://api.planningcenteronline.com/oauth/applications>. You get an Application ID and a Secret.
+2. Copy `.env.example` to `.env` and fill in `PCO_APP_ID` and `PCO_SECRET`. Set `PCO_SERVICE_TYPE` if your service type is not named `Weekend Experience`.
+3. Run `./start.sh`. The line under the order says what it is doing: "Following Services LIVE", "Manual — use Prev / Next", or "Offline — showing plan saved at ...".
+
+`.env` and the saved copy of the plan in `data/` are git-ignored, and a test fails if either could ever be committed. Never paste the ID or Secret into chat, an issue or a commit. If one leaks, delete the token on the Planning Center page above and make a new one.
 
 ## Target environment
 
@@ -55,11 +109,11 @@ Planned architecture:
 
 | Directory | Responsibility |
 | --- | --- |
-| `app/` | Main application and system inspection |
-| `audio/` | Audio capture and signal analysis |
-| `mixer/` | Planned X32 communication and mixer information |
-| `ai/` | Planned analysis and recommendations |
-| `tests/` | Automated and manual tests |
+| `app/` | Engine, web server, settings, the Mixer's channel bank, and the web page (`app/static/`) |
+| `audio/` | Microphone capture, octave-band analysis, synthetic rooms for testing |
+| `mixer/` | X32 OSC client, value conversions, channel and meter decoding, and a simulated console |
+| `ai/` | The advisor (what to change) and the safety guard (what it may change) |
+| `tests/` | Automated tests, all run against the simulated console |
 | `docs/` | Development notes and project documentation |
 
 ## Current implementation
@@ -100,40 +154,39 @@ The test signal uses amplitudes of 0.7 at 440 Hz and 0.3 at 1,000 Hz. The analyz
 
 ```text
 Sound-Engineer_AI/
-├── app/
-│   └── main.py
-├── audio/
-│   ├── analyzer.py
-│   └── frequency_analyzer.py
-├── ai/
-├── docs/
-│   └── development-log.md
-├── mixer/
+├── app/        engine.py, server.py, channel_bank.py, settings.py, main.py, static/ (the web page)
+├── audio/      analyzer.py, frequency_analyzer.py (original experiments), bands.py, sources.py
+├── ai/         advisor.py, safety.py
+├── mixer/      x32_client.py, x32_values.py, x32_channels.py, x32_meters.py, x32_simulator.py
 ├── tests/
-├── .gitignore
-├── README.md
-└── requirements.txt
+├── docs/       development-log.md, Sound-Assistant-Startup-Guide.pdf (source: startup-guide.html)
+├── setup.sh, start.sh
+└── requirements.txt, requirements-dev.txt
 ```
 
 ## Safety and design principles
 
-1. **Read-only first:** Initial mixer integration will read settings and status rather than change them.
-2. **Human approval:** Analysis results are recommendations, not automatic instructions to alter the live mix.
-3. **Protect critical controls:** Preamp gain, phantom power, routing, and other critical settings require additional safeguards.
-4. **Test outside live services:** New features must be validated in a controlled environment before live use.
-5. **Preserve existing operations:** Development must not disrupt playback, livestream production, or the existing sound system.
-6. **Document limitations:** Uncalibrated microphones and synthetic signals must not be represented as professional acoustic measurements.
+1. **Nothing happens by surprise.** Watch only listens. Suggest changes only what you tap. Auto is never remembered between sessions: the app always starts in Suggest.
+2. **Hard limits.** Automatic steps are 1 dB. Automatic EQ cuts are limited to 4 dB and boosts to 2 dB. Automatic volume changes are limited to 6 dB down and 2 dB up. Faders can never be raised above +5 dB from the page. At most 12 automatic changes in 10 minutes.
+3. **People win.** Touching any control on the main or stream mix pauses automatic changes to that mix for a minute. Auto also does nothing while Main is muted. **Hands off** stops every change, from every screen, at once.
+4. **Critical controls are fenced.** Preamp gain is locked until someone unlocks it (it needs the PIN if one is set), moves only in 1 to 3 dB steps, never more than 12 dB from where it started, and locks again after 5 minutes. Phantom power and routing are not offered at all. Inputs routed from a card or USB get no gain control.
+5. **Everything is logged** in plain words, and automatic changes can be undone in one tap.
+6. **Test outside live services.** Everything is developed against a simulated console. See the limitations below before using it on a real one.
+7. **Document limitations.** Uncalibrated microphones and synthetic signals must not be represented as professional acoustic measurements.
 
 ## Current limitations
 
-This project is experimental and under active development.
+This project is experimental. **The X32 side has only been tested against a simulated console written from the unofficial X32 OSC documentation. It has not yet been run against a real desk.** Please try it first with Hands off on, then with a non-critical channel, before relying on it in a service.
 
-- Frequency analysis has so far been tested with generated audio, not calibrated sanctuary measurements.
-- Microphone capture has been tested using the development computer's built-in microphone.
-- The planned UMIK-1 has not yet been integrated.
-- X32 Ethernet and OSC communication have not yet been implemented.
-- Room-response analysis and AI-generated recommendations are future goals.
-- The current FFT decibel values are relative raw-magnitude conversions. They are not calibrated dB SPL measurements or a calibrated dBFS spectrum.
+Things most likely to need adjusting on real hardware:
+
+- **Spectrum feed.** The layout of the console's RTA data (`/meters/15`) is taken from documentation that its own authors flag as unverified. It is also not confirmed whether the console sends it while the RTA screen is closed, or whether it follows the source chosen in `/-prefs/rta/source`. The Mixer page says when it is still waiting.
+- **Meter request format.** The documentation shows several forms of the `/meters` request. The app tries each in turn until the console answers.
+- **Compressor gain reduction.** The scale of the console's gain-reduction meter is not documented. The app assumes a linear gain where 1.0 means no reduction.
+- **EQ Q scale** and the **channel to preamp mapping** (local inputs, AES50 stage boxes) are derived from the documentation, not from a real desk.
+- Gate, low cut, pan and EQ filter types are shown or left out of the Mixer for now. Only the controls listed above can be changed.
+- The target tone curve is an untuned starting point. Without a calibration offset, levels are relative, not dB SPL, and the loudness limit is off.
+- YouTube cannot be read or changed by the app. The stream mix is adjusted on the console's matrix that feeds OBS.
 
 ## Roadmap
 
@@ -152,10 +205,10 @@ This project is experimental and under active development.
 ### Phase 2 — Audio analysis
 
 - [ ] Apply FFT analysis to actual microphone recordings.
-- [ ] Learn and implement frequency-band analysis.
+- [x] Learn and implement frequency-band analysis (octave bands).
 - [ ] Calculate energy distribution across frequency ranges.
 - [ ] Improve peak detection and ignore numerical noise.
-- [ ] Add spectrum visualization.
+- [x] Add spectrum visualization (Mixer page, from the console's own spectrum).
 - [ ] Explore noise and signal-quality measurements.
 
 ### Phase 3 — Measurement and room analysis
@@ -168,26 +221,25 @@ This project is experimental and under active development.
 
 ### Phase 4 — X32 integration
 
-- [ ] Establish network communication with the X32 Compact.
-- [ ] Implement OSC communication.
-- [ ] Read mixer settings and status.
-- [ ] Document relevant mixer OSC addresses.
-- [ ] Build a safe, read-only mixer interface.
+- [x] Implement OSC communication (against a simulated console; real-console check still to do).
+- [x] Read mixer settings, status, meters and spectrum.
+- [x] Document relevant mixer OSC addresses (in the code comments of `mixer/`).
+- [ ] Establish network communication with the real X32 Compact and verify the items under Current limitations.
 
 ### Phase 5 — Intelligent analysis
 
 - [ ] Develop audio-condition detection.
 - [ ] Identify potential feedback risks and frequency buildup.
 - [ ] Correlate microphone measurements with mixer information.
-- [ ] Generate practical sound-engineering recommendations.
-- [ ] Develop an analysis and reporting interface.
+- [x] Generate practical sound-engineering recommendations (the advisor).
+- [x] Develop an analysis and reporting interface (the dashboard).
 
 ### Phase 6 — Controlled automation
 
-- [ ] Define strict adjustment boundaries.
-- [ ] Implement human-approved adjustments.
-- [ ] Add safeguards and change logging.
-- [ ] Test in a controlled environment.
+- [x] Define strict adjustment boundaries.
+- [x] Implement human-approved adjustments.
+- [x] Add safeguards and change logging.
+- [x] Test in a controlled environment (simulated console).
 - [ ] Evaluate reliability before considering live deployment.
 
 ## Development philosophy

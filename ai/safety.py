@@ -1,0 +1,194 @@
+"""Safety guard: every change this app makes to the console passes through here.
+
+The guard answers one question: "may this control move by this much right
+now?" It enforces
+
+* a small maximum step per move (smaller for automatic moves),
+* a maximum total drift from where the app first found each control,
+* hard absolute limits that no setting can exceed,
+* a cool-down between automatic moves of the same control,
+* "humans win": if someone moves any control on a mix by hand (on the board
+  or the iPad), automatic moves on that whole mix pause for a while, and
+  the new position of anything the app had changed becomes its starting
+  point,
+* a master "hands off" switch that blocks all writes.
+
+It also remembers each control's original value so every change the app
+made can be reverted in one step.
+"""
+
+from __future__ import annotations
+
+import enum
+from dataclasses import dataclass, asdict
+from typing import Optional
+
+
+class Origin(str, enum.Enum):
+    AUTO = "auto"  # the app decided by itself
+    APPROVED = "approved"  # a person tapped Apply on a suggestion
+    MANUAL = "manual"  # a person used a nudge button
+
+
+@dataclass
+class Limits:
+    auto_step_db: float = 1.0
+    approved_step_db: float = 3.0
+    min_interval_s: float = 8.0
+    eq_max_cut_db: float = 4.0
+    eq_max_boost_db: float = 2.0
+    fader_max_down_db: float = 6.0
+    fader_max_up_db: float = 2.0
+    eq_abs_min_db: float = -12.0
+    eq_abs_max_db: float = 4.0
+    fader_abs_max_db: float = 5.0
+    auto_boost: bool = False
+    external_hold_s: float = 60.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class Plan:
+    allowed: bool
+    new_db: float
+    applied_db: float
+    reason: str = ""
+
+
+ECHO_TOLERANCE_DB = 0.3  # the console rounds values; ignore its echo of our own writes
+
+
+def scope_of(address: str) -> str:
+    """The mix an address belongs to: '/main/st/eq/2/g' -> 'main/st', '/mtx/01/...' -> 'mtx/01'."""
+    return "/".join(address.strip("/").split("/")[:2])
+EQ_STEP_DB = 0.25  # the X32 EQ gain resolution
+
+
+class SafetyGuard:
+    def __init__(self, limits: Optional[Limits] = None) -> None:
+        self.limits = limits or Limits()
+        self.hands_off = False
+        self._baseline_db: dict[str, float] = {}
+        self._original_raw: dict[str, float] = {}
+        self._last_change: dict[str, float] = {}
+        self._last_set_db: dict[str, float] = {}
+        self._seen_db: dict[str, float] = {}
+        self._hold_until: dict[str, float] = {}  # keyed by mix, see scope_of()
+
+    # ------------------------------------------------------------------ planning
+
+    def plan(
+        self,
+        address: str,
+        kind: str,  # "eq" or "fader"
+        current_db: float,
+        delta_db: float,
+        origin: Origin,
+        now: float,
+    ) -> Plan:
+        lim = self.limits
+
+        def refuse(reason: str) -> Plan:
+            return Plan(False, current_db, 0.0, reason)
+
+        if self.hands_off:
+            return refuse("Hands-off is on, so nothing will be changed.")
+        if abs(delta_db) < 0.05:
+            return refuse("No change needed.")
+        if origin == Origin.AUTO:
+            if delta_db > 0 and not lim.auto_boost:
+                return refuse("Automatic boosting is switched off.")
+            if now < self._hold_until.get(scope_of(address), 0.0):
+                return refuse("Someone adjusted this mix by hand, so the app is waiting.")
+            if now - self._last_change.get(address, -1e9) < lim.min_interval_s:
+                return refuse("Waiting between changes.")
+
+        step = lim.auto_step_db if origin == Origin.AUTO else lim.approved_step_db
+        delta = max(-step, min(step, delta_db))
+
+        base = self._baseline_db.get(address, current_db)
+        if kind == "eq":
+            cut, boost = lim.eq_max_cut_db, lim.eq_max_boost_db
+            abs_lo, abs_hi = lim.eq_abs_min_db, lim.eq_abs_max_db
+        elif kind == "fader":
+            cut, boost = lim.fader_max_down_db, lim.fader_max_up_db
+            abs_lo, abs_hi = -90.0, lim.fader_abs_max_db
+        else:
+            return refuse(f"Unknown control type {kind!r}.")
+
+        # Never force a control back inside a range it is already outside of;
+        # only stop it from moving further out.
+        lo = max(min(base - cut, current_db), min(abs_lo, current_db))
+        hi = min(max(base + boost, current_db), max(abs_hi, current_db))
+        new_db = min(max(current_db + delta, lo), hi)
+        if kind == "eq":
+            new_db = round(new_db / EQ_STEP_DB) * EQ_STEP_DB
+            new_db = min(max(new_db, min(lo, current_db)), max(hi, current_db))
+
+        applied = new_db - current_db
+        if abs(applied) < 0.05:
+            limit = cut if delta < 0 else boost
+            return refuse(
+                f"Limit reached: the app will not move this more than "
+                f"{limit:g} dB from where it started."
+            )
+        return Plan(True, new_db, applied)
+
+    # ------------------------------------------------------------------ bookkeeping
+
+    def commit(
+        self, address: str, before_db: float, before_raw: float, new_db: float, now: float
+    ) -> None:
+        """Record that a change was actually written."""
+        if address not in self._baseline_db:
+            self._baseline_db[address] = before_db
+            self._original_raw[address] = before_raw
+        self._last_change[address] = now
+        self._last_set_db[address] = new_db
+
+    def note_external(self, address: str, db: float, raw: float, now: float) -> bool:
+        """A value arrived from the console. Returns True if a person moved it.
+
+        The first value seen for a control is only a reading, not a change.
+        The console's echo of our own writes is not a person either.
+        """
+        previous = self._seen_db.get(address)
+        self._seen_db[address] = db
+        ours = self._last_set_db.get(address)
+        if ours is not None and abs(db - ours) <= ECHO_TOLERANCE_DB:
+            return False
+        if previous is None or abs(db - previous) <= ECHO_TOLERANCE_DB:
+            return False
+        self._hold_until[scope_of(address)] = now + self.limits.external_hold_s
+        if address in self._baseline_db:  # the person's position is the new starting point
+            self._baseline_db[address] = db
+            self._original_raw[address] = raw
+            self._last_set_db[address] = db
+        return True
+
+    def manual_override(self, address: str, db: float, raw: float, now: float) -> None:
+        """A person moved a control through this app: automatic changes to that mix pause too."""
+        self._seen_db[address] = db
+        self._hold_until[scope_of(address)] = now + self.limits.external_hold_s
+        if address in self._baseline_db:
+            self._baseline_db[address] = db
+            self._original_raw[address] = raw
+            self._last_set_db[address] = db
+
+    def baseline(self, address: str) -> Optional[float]:
+        return self._baseline_db.get(address)
+
+    def touched(self) -> list[str]:
+        return list(self._baseline_db)
+
+    def take_reverts(self) -> list[tuple[str, float]]:
+        """Original raw values of everything the app changed; clears the record."""
+        items = list(self._original_raw.items())
+        self._baseline_db.clear()
+        self._original_raw.clear()
+        self._last_change.clear()
+        self._last_set_db.clear()
+        self._hold_until.clear()
+        return items

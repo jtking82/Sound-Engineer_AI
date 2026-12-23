@@ -41,3 +41,13 @@ audio_output/
 # Test and coverage output
 .coverage
 htmlcov/
+
+# Record of what the assistant did (written while it runs)
+logs/
+
+# Saved by older setup scripts
+settings.conf
+
+# Planning Center login and the saved copy of the plan (item titles can hold names)
+.env
+data/

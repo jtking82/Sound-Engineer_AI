@@ -1,0 +1,16 @@
+{
+  "data": {
+    "type": "Live",
+    "id": "7001",
+    "attributes": {},
+    "relationships": {
+      "current_item_time": {
+        "data": null
+      },
+      "next_item_time": {
+        "data": null
+      }
+    }
+  },
+  "included": []
+}
