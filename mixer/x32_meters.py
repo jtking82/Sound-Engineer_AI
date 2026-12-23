@@ -162,11 +162,16 @@ class MeterFeed:
 
     def frame(self, group: str) -> Optional[list]:
         """The latest frame for a group, or None if there isn't a recent one."""
+        entry = self.latest(group)
+        return None if entry is None else entry[0]
+
+    def latest(self, group: str) -> Optional[tuple[list, float]]:
+        """The latest frame and when it arrived (``time.monotonic()``), or None if not recent."""
         with self._lock:
             entry = self._frames.get(group)
         if entry is None or time.monotonic() - entry[1] > STALE_SECONDS:
             return None
-        return entry[0]  # type: ignore[return-value]
+        return entry  # type: ignore[return-value]
 
     @property
     def receiving(self) -> bool:

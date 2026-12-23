@@ -113,7 +113,11 @@ class ChannelBank:
         for address in addresses:
             if self.engine._stop.is_set():
                 return
-            if client.get(address, timeout=0.3) is None and not client.online:
+            try:
+                reply = client.get(address, timeout=0.3)
+            except (OSError, RuntimeError):  # network down, or the client was closed
+                return
+            if reply is None and not client.online:
                 return  # the console isn't answering; don't wait on every address
 
     # ------------------------------------------------------------------ reading
@@ -123,9 +127,12 @@ class ChannelBank:
         if not force and now - self._overview_at < OVERVIEW_REFRESH_SECONDS:
             return
         self._overview_at = now
-        addresses = [a for a in xc.ROUTING_ADDRESSES]
+        addresses = [a for a in xc.ROUTING_ADDRESSES] + list(xc.CHLINK_ADDRESSES)
         addresses += [f"{xc.ch(n)}/{tail}" for n in xc.CHANNELS for tail in OVERVIEW_TAILS]
-        addresses += [RTA_SOURCE, RTA_POSITION]
+        # While channel help borrows the analyser, a late reply could look like a person
+        # choosing a spectrum; the listener knows the setting then anyway.
+        if not self.engine.channel_help.listener.borrowing:
+            addresses += [RTA_SOURCE, RTA_POSITION]
         self._fetch(addresses)
 
     def _detail_addresses(self, n: int) -> list[str]:
@@ -155,7 +162,7 @@ class ChannelBank:
                     self._fetching.discard(n)
                     self._detail_fetched[n] = time.monotonic()
 
-        threading.Thread(target=work, daemon=True).start()
+        self.engine.spawn(work)
 
     def _routing(self) -> dict[int, int]:
         routing = {}
@@ -240,6 +247,7 @@ class ChannelBank:
             "rta": {"source": None if source is None else int(source), "label": rta_label(None if source is None else int(source)),
                     "post_eq": None if position is None else bool(position)},
             "fader_ceiling_db": eng.guard.limits.fader_abs_max_db,
+            "listening": eng.channel_help.listener.state(self._clock()),
         }
 
     def live(self) -> dict:
@@ -300,7 +308,19 @@ class ChannelBank:
         except xc.ParamError as error:
             return False, str(error)
         address = base + tail
-        self.client.set(address, osc_value)
+        if target == "channel" and (param == "eq_on" or param.startswith("eq")):
+            # A person's EQ change here is a hand change, like one on the board. The
+            # channel (and its partner) is held first, so Auto can't move it meanwhile.
+            now = self._clock()
+            with eng._lock:
+                eng.channel_help.hand_change(n, now)
+                self.client.set(address, osc_value)
+                if tail.endswith("/g"):
+                    eng.guard.manual_override(address, eq_gain_to_db(osc_value), osc_value, now)
+                else:
+                    eng.guard.manual_setting(address, osc_value, now)
+        else:
+            self.client.set(address, osc_value)
 
         if target in ("main", "stream") and param == "fader":
             now = self._clock()
@@ -395,6 +415,8 @@ class ChannelBank:
             number = parse_rta_source(spec)
         except xc.ParamError as error:
             return False, str(error)
+        # First, so the listener can't move the analyser over the person's choice.
+        self.engine.channel_help.listener.person_used_rta(self._clock())
         self.client.set(RTA_SOURCE, int(number))
         return True, ""
 
@@ -402,5 +424,6 @@ class ChannelBank:
         reason = self._refuse_reason()
         if reason:
             return False, reason
+        self.engine.channel_help.listener.person_used_rta(self._clock())
         self.client.set(RTA_POSITION, 1 if post_eq else 0)
         return True, ""

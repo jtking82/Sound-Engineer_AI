@@ -142,7 +142,12 @@ function render(s) {
   });
   section("suggestions", [s.suggestions, s.mode], () => renderSuggestions(s));
   section("mixes", s.mixes.map((m) => [m.key, m.label, m.fader_db, m.on]), () => renderMixes(s.mixes));
-  section("undo", s.mixes.map((m) => m.app_changes), () => renderUndo(s.mixes));
+  const channels = s.channel_help ? s.channel_help.channels : [];  // missing on an older app
+  section("undo", [s.can_undo, s.mixes.map((m) => m.app_changes),
+                   channels.map((c) => [c.n, c.kind_label, c.changes])],
+    () => renderUndo(s.can_undo, s.mixes, channels));
+  section("channels", [s.channel_help || null, showAllChannels], () => renderChannels(s.channel_help));
+  offerSetup(s.channel_help);
   section("events", s.events.map((e) => [e.time, e.text]), () => renderEvents(s.events));
   section("sim", [s.simulated, s.scenario], () => renderSim(s));
   section("where", s.network_addresses, () => {
@@ -207,10 +212,18 @@ function renderSuggestions(s) {
     }
     list.append(el("li", { class: item.severity },
       el("h3", { text: item.title }),
+      item.changes && item.changes.length ? changeTable(item.changes) : null,
       el("p", { text: item.detail }),
       item.note ? el("p", { class: "note", text: item.note }) : null,
       actions.length ? el("div", { class: "actions" }, actions) : null));
   }
+}
+
+function changeTable(changes) {
+  return el("table", { class: "change-table" },
+    el("thead", {}, el("tr", {}, ["Setting", "Now", "After"].map((text) => el("th", { scope: "col", text })))),
+    el("tbody", {}, changes.map((c) => el("tr", {},
+      el("th", { scope: "row", text: c.what }), el("td", { text: c.before }), el("td", { text: c.after })))));
 }
 
 function renderMixes(mixes) {
@@ -232,9 +245,10 @@ function renderMixes(mixes) {
   }
 }
 
-function renderUndo(mixes) {
-  const changes = mixes.flatMap((m) => m.app_changes);
-  $("#undo").hidden = changes.length === 0;
+function renderUndo(canUndo, mixes, channels) {
+  const changes = mixes.flatMap((m) => m.app_changes).concat(channels.flatMap((c) =>
+    c.changes.map((change) => ({ what: channelTitle(c) + " at " + change.what, delta_db: change.delta_db }))));
+  $("#undo").hidden = !canUndo;  // there may be no dB rows, e.g. only a low cut
   $("#undo-list").replaceChildren(...changes.map((c) =>
     el("li", { text: c.what.charAt(0).toUpperCase() + c.what.slice(1) + ": " +
       (c.delta_db > 0 ? "up " : "down ") + Math.abs(c.delta_db).toFixed(1) + " dB" })));
@@ -262,6 +276,163 @@ function renderSim(s) {
     el("button", { type: "button", text: label, "aria-pressed": String(s.scenario === name),
       onclick: () => act("scenario", { name }) })));
 }
+
+// ---------------------------------------------------------------- channels
+
+const CHANNEL_STATUS = {
+  listening: ["Listening", ""], waiting: ["Not heard yet", ""], right: ["Sounds right", "good"], suggestion: ["Suggestion", "warn"],
+  quiet: ["Quiet", ""], leave_alone: ["Leave alone", ""], playback: ["Playback", ""],
+};
+const channelNumber = (c) => "Ch " + c.n + (c.partner ? " and " + c.partner : "");
+const channelTitle = (c) => "Ch " + c.n + " " + c.kind_label;
+// Channels with no name that the app leaves alone are only clutter.
+const spareChannel = (c) => !c.name && c.kind === "leave_alone" && !c.playback;
+const dbChange = (c) => (c.delta_db > 0 ? "+" : "\u2212") + Math.abs(c.delta_db).toFixed(1) + " dB at " + c.what;
+
+function pausedText(listening) {
+  const wait = listening.resume_in_s;
+  return {
+    button: "Channel listening is paused.",
+    spectrum: "Channel listening is paused while you use the spectrum." +
+      (wait == null ? "" : " It starts again in " + Math.max(1, Math.ceil(wait / 60)) + " min."),
+    offline: "Channel listening is paused because the console isn\u2019t responding.",
+    hands_off: "Channel listening is paused while Hands off is on.",
+    unreadable: "Can\u2019t read the console\u2019s analyser. Trying again shortly.",
+  }[listening.paused] || "";
+}
+
+let showAllChannels = false;
+const channelRows = new Map();   // kept between updates, so a tap is never lost
+let channelOrder = "";
+
+function channelRow(n) {
+  const row = {
+    number: el("span", { class: "chnum" }), name: el("span", { class: "nm" }),
+    kind: el("span", { class: "kind" }), dot: el("i", { class: "dot" }), status: el("span"),
+    change: el("span", { class: "change" }),
+    fresh: el("button", { type: "button", text: "Start fresh", "aria-label": "Start fresh on channel " + n,
+      onclick: () => startFresh(n) }),
+  };
+  row.root = el("li", { "data-n": String(n) },
+    el("div", { class: "who" }, row.number, row.name),
+    el("div", { class: "state" }, row.dot, row.status),
+    el("div", { class: "what" }, row.kind, row.change),
+    row.fresh);
+  return row;
+}
+
+async function startFresh(n) {
+  const watching = state && state.mode === "monitor";
+  await act("channel_fresh", { n }, watching
+    ? "Switch to Suggest to see the starting EQ." : "Check the starting EQ under What to change.");
+}
+
+function renderChannels(help) {
+  $("#chan").hidden = !help;
+  if (!help) return;
+  const paused = pausedText(help.listening);
+  $("#chan-listening").textContent = paused;
+  $("#chan-listening").hidden = !paused;
+  const byButton = help.listening.paused === "button";
+  $("#chan-listen").textContent = (byButton ? "Resume" : "Pause") + " channel listening";
+
+  const spare = help.channels.filter(spareChannel).length;
+  $("#chan-more").hidden = spare === 0;
+  $("#chan-more").textContent = showAllChannels ? "Show fewer channels" : "Show all channels";
+
+  const visible = help.channels.filter((c) => showAllChannels || !spareChannel(c));
+  for (const c of visible) {
+    if (!channelRows.has(c.n)) channelRows.set(c.n, channelRow(c.n));
+    const row = channelRows.get(c.n);
+    const [word, level] = CHANNEL_STATUS[c.status] || [c.status, ""];
+    row.number.textContent = channelNumber(c);
+    row.name.textContent = c.name;
+    row.kind.textContent = c.kind_label + (c.confirmed || c.playback || !c.name ? "" : ", not confirmed");
+    row.status.textContent = word;
+    row.dot.className = "dot " + level;
+    row.change.textContent = c.changes.map(dbChange).join(", ");
+    row.fresh.hidden = !(c.flat === false && c.confirmed && !c.playback && c.kind !== "leave_alone");
+  }
+  const order = visible.map((c) => c.n).join();
+  if (order !== channelOrder) {
+    channelOrder = order;
+    $("#chan-list").replaceChildren(...visible.map((c) => channelRows.get(c.n).root));
+  }
+}
+
+$("#chan-more").onclick = () => { showAllChannels = !showAllChannels; render(state); };
+$("#chan-listen").onclick = () => act("channel_listen", { on: state.channel_help.listening.paused === "button" });
+
+// The setup dialog is filled once when it opens, so polling never undoes a choice.
+let setupOffered = false;
+let setupShowAll = false;
+let setupRows = [];
+
+function offerSetup(help) {
+  if (setupOffered || !help || !help.needs_setup) return;
+  if ($("#view-dash").hidden || document.querySelector("dialog[open]")) return;  // try again later
+  openSetup();
+}
+
+function openSetup() {
+  const help = state && state.channel_help;
+  if (!help) return;
+  setupOffered = true;
+  setupShowAll = false;
+  setupRows = help.channels.map((c) => {
+    const label = channelNumber(c) + (c.name ? " " + c.name : "");
+    const select = el("select", { "aria-label": "What is on " + label, "data-n": String(c.n), disabled: c.playback },
+      c.playback ? el("option", { value: "", text: "Playback (always left alone)" })
+        : help.kinds.map(([value, text]) => el("option", { value, text })));
+    if (!c.playback) select.value = c.kind;
+    return { channel: c, select, root: el("div", { class: "setup-row" }, el("span", { text: label }), select) };
+  });
+  $("#setup-rows").replaceChildren(...setupRows.map((r) => r.root));
+  $("#setup-error").hidden = true;
+  showSetupRows();
+  $("#dlg-channels").showModal();
+  $("#dlg-channels").scrollTop = 0;
+}
+
+function showSetupRows() {
+  for (const r of setupRows) r.root.hidden = !setupShowAll && spareChannel(r.channel);
+  $("#setup-more").hidden = !setupRows.some((r) => spareChannel(r.channel));
+  $("#setup-more").textContent = setupShowAll ? "Show fewer channels" : "Show all channels";
+}
+
+$("#chan-setup").onclick = openSetup;
+$("#setup-more").onclick = () => { setupShowAll = !setupShowAll; showSetupRows(); };
+$("#setup-cancel").onclick = () => $("#dlg-channels").close();
+// The channels and names a list of rows shows, to tell whether it is still current.
+const setupShape = (channels) => JSON.stringify(channels.map((c) => [c.n, c.name]));
+
+$("#form-channels").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const kinds = {};
+  const names = {};  // what was shown, so the app can refuse a list that changed meanwhile
+  for (const r of setupRows) {
+    names[r.channel.n] = r.channel.name;
+    if (!r.channel.playback) kinds[r.channel.n] = r.select.value;
+  }
+  $("#setup-ok").disabled = true;
+  const result = await api("channel_setup", { kinds, names });
+  $("#setup-ok").disabled = false;
+  if (result.cancelled) return;
+  if (!result.ok) {  // shown inside the dialog, which covers the toast
+    await refresh();
+    const help = state && state.channel_help;
+    if (help && setupShape(help.channels) !== setupShape(setupRows.map((r) => r.channel))) {
+      $("#dlg-channels").close();
+      openSetup();  // the rows as they are now
+    }
+    $("#setup-error").textContent = result.message || "Could not save.";
+    $("#setup-error").hidden = false;
+    return;
+  }
+  $("#dlg-channels").close();
+  toast(result.message || "Channels confirmed.");
+  await refresh();
+});
 
 // ---------------------------------------------------------------- polling
 

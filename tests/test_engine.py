@@ -27,22 +27,27 @@ def wait_for(condition, timeout=20.0, step=0.1):
 
 class Rig:
     def __init__(self, scenario="muddy", **overrides):
+        self.engine = self.room = None
         self.sim = X32Simulator().start()
-        self.source = SyntheticSource(scenario)
-        self.room = SimulatedRoom(self.sim, self.source).start()
-        settings = dict(
-            x32_host=self.sim.host, persist_seconds=1.5, min_interval_s=1.0,
-            mode="monitor",
-        )
-        settings.update(overrides)
-        self.engine = Engine(
-            Settings(**settings), self.source, x32_port=self.sim.port,
-            simulated=True, advisor_overrides=FAST,
-        )
-        self.engine.start()
-        if self.engine.client is not None:  # (tests may deliberately configure no console)
-            assert wait_for(lambda: self.engine.snapshot()["console"]["online"], 10)
-            assert wait_for(lambda: self.engine._polled_once, 10)
+        try:  # a rig that fails to start must not leave its threads running
+            self.source = SyntheticSource(scenario)
+            self.room = SimulatedRoom(self.sim, self.source).start()
+            settings = dict(
+                x32_host=self.sim.host, persist_seconds=1.5, min_interval_s=1.0,
+                mode="monitor",
+            )
+            settings.update(overrides)
+            self.engine = Engine(
+                Settings(**settings), self.source, x32_port=self.sim.port,
+                simulated=True, advisor_overrides=FAST,
+            )
+            self.engine.start()
+            if self.engine.client is not None:  # (tests may deliberately configure no console)
+                assert wait_for(lambda: self.engine.snapshot()["console"]["online"], 10)
+                assert wait_for(lambda: self.engine._polled_once, 10)
+        except BaseException:
+            self.close()
+            raise
 
     def gain_db(self, address=EQ_250):
         return eq_gain_to_db(self.sim.state[address])
@@ -51,8 +56,10 @@ class Rig:
         return [w for w in self.sim.received if w[0].endswith("/g") or w[0].endswith("/fader")]
 
     def close(self):
-        self.engine.stop()
-        self.room.stop()
+        if self.engine is not None:
+            self.engine.stop()
+        if self.room is not None:
+            self.room.stop()
         self.sim.stop()
 
 
@@ -268,3 +275,121 @@ def test_unreachable_console_blocks_changes():
             engine.stop()
     finally:
         sim.stop()
+
+
+PUT_BACK_IN_AUTO = ("Put everything back done. Switched to Suggest so the app doesn't redo its "
+                    "changes. Switch Auto back on when you're ready.")
+
+
+def test_put_everything_back_in_auto_switches_to_suggest(make_rig):
+    rig = make_rig("muddy", mode="suggest")
+    original = rig.sim.state[EQ_250]
+    rig.engine.set_mode("auto")
+    assert wait_for(lambda: rig.gain_db() <= -1.0, timeout=30)
+    assert rig.engine.revert_all() == (True, "")
+    assert rig.engine.mode == "suggest"
+    assert rig.engine.snapshot()["events"][0]["text"] == PUT_BACK_IN_AUTO
+    assert wait_for(lambda: rig.sim.state[EQ_250] == original)
+    count = len(rig.writes())
+    time.sleep(3)  # longer than Auto needs between moves
+    assert len(rig.writes()) == count  # the cut is not made again
+
+
+def test_put_everything_back_in_suggest_stays_in_suggest(make_rig):
+    rig = make_rig("muddy", mode="suggest")
+    assert wait_for(lambda: has_suggestion(rig))
+    assert rig.engine.apply("eq:250:cut")[0]
+    assert rig.engine.revert_all() == (True, "")
+    assert rig.engine.mode == "suggest"
+    assert not any(e["text"] == PUT_BACK_IN_AUTO for e in rig.engine.snapshot()["events"])
+
+
+def test_put_everything_back_while_offline_keeps_the_undo(make_rig, monkeypatch):
+    rig = make_rig("muddy", mode="suggest")
+    original = rig.sim.state[EQ_250]
+    assert wait_for(lambda: has_suggestion(rig))
+    assert rig.engine.apply("eq:250:cut")[0]
+    assert wait_for(lambda: rig.sim.state[EQ_250] != original)
+    client = rig.engine.client
+    monkeypatch.setattr(type(client), "online", property(lambda self: False))
+    assert rig.engine.revert_all() == (False, "Can't reach the console, so nothing was put back.")
+    assert rig.engine.snapshot()["can_undo"] is True
+    monkeypatch.undo()
+    assert rig.engine.revert_all() == (True, "")
+    assert wait_for(lambda: rig.sim.state[EQ_250] == original)
+
+
+class FakeClient:
+    """Enough of a console for the engine to write to, without any network."""
+
+    online = True
+    info: dict = {}
+
+    def __init__(self):
+        self.sent = []
+
+    def cached(self, address):
+        return (0.5,)
+
+    def set(self, address, value):
+        self.sent.append((address, value))
+
+
+def channel_auto_write(engine, n, now):
+    from ai.safety import Origin, Plan
+
+    proposal = {"address": f"/ch/{n:02d}/eq/1/g", "_kind": "eq", "_current": 0.0,
+                "_label": f"125 Hz on Ch {n} Kick", "_channel": n, "title": "Too boomy"}
+    engine._write(proposal, Plan(True, -1.0, -1.0), Origin.AUTO, now)
+
+
+def test_runaway_brake_after_channel_changes_does_not_blame_the_microphone(tmp_path, monkeypatch):
+    engine = Engine(Settings(), SyntheticSource("balanced"), simulated=True,
+                    channels_file=tmp_path / "channels.json")
+    engine.client = FakeClient()
+    engine.mode = "auto"
+    monkeypatch.setattr(engine.channel_help, "may_write", lambda address: True)
+    for i in range(12):
+        channel_auto_write(engine, 1 + i, 100.0 + i)
+    assert engine.mode == "suggest"
+    assert engine._events[0]["text"] == (
+        "Automatic mode paused itself after many changes in a short time. Check the mix and the "
+        "channel list, then switch it back on if all is well.")
+
+
+def test_one_channel_error_is_skipped_without_stopping_the_tick(tmp_path, monkeypatch, caplog):
+    from ai.advisor import Suggestion
+
+    engine = Engine(Settings(), SyntheticSource("balanced"), simulated=True,
+                    channels_file=tmp_path / "channels.json")
+    engine.client = FakeClient()
+    found = [Suggestion(id="ch9:cut125", kind="eq", severity="notice", title="Ch 9 Kick: too boomy",
+                        detail="", target="ch:9", param="eq", centre_hz=125, delta_db=-2.0)]
+    monkeypatch.setattr(engine.channel_help, "findings", lambda now: found)
+
+    def broken(n):
+        raise KeyError("channel 9 went away")
+
+    monkeypatch.setattr(engine.channel_help, "channel_target", broken)
+    engine.tick()
+    assert [p["id"] for p in engine._proposals] == ["nomic"]
+    assert "channel 9 went away" in caplog.text
+
+
+def test_a_failed_automatic_channel_write_is_logged_and_the_tick_goes_on(tmp_path, monkeypatch, caplog):
+    from ai.safety import Plan
+
+    engine = Engine(Settings(), SyntheticSource("balanced"), simulated=True,
+                    channels_file=tmp_path / "channels.json")
+    engine.mode = "auto"
+    proposal = {"id": "ch9:cut125", "_channel": 9, "_auto_ok": True, "_plan": Plan(True, -1.0, -1.0)}
+    monkeypatch.setattr(engine, "_resolve_all", lambda findings, now, stale: [dict(proposal)])
+    monkeypatch.setattr(engine, "_channel_auto_allowed", lambda: True)
+
+    def broken(*args):
+        raise OSError("network down")
+
+    monkeypatch.setattr(engine, "_write", broken)
+    engine.tick()
+    assert "network down" in caplog.text
+    assert engine._proposals == [{"id": "ch9:cut125", "_channel": 9}]  # cleaned up as usual

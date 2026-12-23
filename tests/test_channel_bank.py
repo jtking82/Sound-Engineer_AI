@@ -24,22 +24,28 @@ def wait_for(condition, timeout=15.0, step=0.05):
 
 class Rig:
     def __init__(self, routing=(0, 1, 2, 3), clock=None, **settings):
+        self.engine = None
         self.sim = X32Simulator(routing=routing).start()
-        kwargs = {"clock": clock} if clock else {}
-        self.engine = Engine(
-            Settings(x32_host=self.sim.host, mode="monitor", **settings),
-            SyntheticSource("balanced"), x32_port=self.sim.port, simulated=True, **kwargs,
-        )
-        self.engine.start()
-        self.bank = self.engine.channels
-        assert wait_for(lambda: self.engine.snapshot()["console"]["online"])
-        assert wait_for(lambda: self.bank.overview()[8]["name"] == "Kick")  # first full read done
+        try:  # a rig that fails to start must not leave its threads running
+            kwargs = {"clock": clock} if clock else {}
+            self.engine = Engine(
+                Settings(x32_host=self.sim.host, mode="monitor", **settings),
+                SyntheticSource("balanced"), x32_port=self.sim.port, simulated=True, **kwargs,
+            )
+            self.engine.start()
+            self.bank = self.engine.channels
+            assert wait_for(lambda: self.engine.snapshot()["console"]["online"])
+            assert wait_for(lambda: self.bank.overview()[8]["name"] == "Kick")  # first full read done
+        except BaseException:
+            self.close()
+            raise
 
     def writes(self, prefix=""):
         return [w for w in self.sim.received if w[0].startswith(prefix)]
 
     def close(self):
-        self.engine.stop()
+        if self.engine is not None:
+            self.engine.stop()
         self.sim.stop()
 
 
@@ -122,7 +128,8 @@ def test_eq_and_compressor_controls(make_rig):
     rig = make_rig()
     checks = [
         ("eq2_g", -4.5, "/ch/01/eq/2/g", lambda v: eq_gain_to_db(v) == pytest.approx(-4.5)),
-        ("eq3_f", 3000, "/ch/01/eq/3/f", lambda v: 20 * 1000 ** v == pytest.approx(3000, rel=1e-3)),
+        # Sent as the console's nearest frequency step (201 steps), within half a step.
+        ("eq3_f", 3000, "/ch/01/eq/3/f", lambda v: 20 * 1000 ** v == pytest.approx(3000, rel=0.018)),
         ("dyn_thr", -24, "/ch/01/dyn/thr", lambda v: v == pytest.approx(0.6)),
         ("dyn_ratio", 7, "/ch/01/dyn/ratio", lambda v: v == 7 and isinstance(v, int)),
         ("dyn_on", False, "/ch/01/dyn/on", lambda v: v == 0),
@@ -346,3 +353,21 @@ def test_meter_data_is_never_mixed_into_settings(make_rig):
     rig = make_rig()
     assert wait_for(lambda: rig.bank.live()["rta"] is not None)
     assert rig.engine.client.cached("/meters/15") is None
+
+
+def test_an_eq_change_here_holds_the_channel_and_its_partner_before_it_is_sent(make_rig):
+    rig = make_rig()
+    engine = rig.engine
+    engine.channel_help.channels.update({7: "Keys L", 8: "Keys R"}, {7}, set())
+    held = []
+    original = engine.client.set
+
+    def watching_set(address, value):
+        if address.startswith("/ch/07/eq"):
+            now = engine._clock()
+            held.append([now < engine.guard._hold_until.get(scope, 0.0) for scope in ("ch/07", "ch/08")])
+        original(address, value)
+
+    engine.client.set = watching_set
+    assert rig.bank.set_param("channel", 7, "eq2_g", -3.0) == (True, "")
+    assert held == [[True, True]]

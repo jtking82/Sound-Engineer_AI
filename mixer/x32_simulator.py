@@ -10,8 +10,8 @@ console. It understands only what this project uses:
 * ``/meters``      -> streams live level and spectrum frames in the console's real
                       byte format (see mixer/x32_meters.py); ``/renew`` keeps them going
 
-It has 32 named channels, the preamp and routing tables, and four-band channel EQ
-and compressor settings, so the Mixer page can be developed without a console.
+It has 32 named channels, the preamp, routing and channel link tables, and channel
+low cut, four-band EQ and compressor settings, so the Mixer page can be developed without a console.
 
 Run it on its own with ``python -m mixer.x32_simulator`` and point the app at
 127.0.0.1 to try things out.
@@ -28,10 +28,11 @@ from typing import Any
 
 from pythonosc.osc_message import OscMessage
 
-from mixer.x32_channels import RATIOS, float_to_lin
+from mixer.x32_channels import (CHLINK_ADDRESSES, RATIOS, console_step, float_to_lin, float_to_log,
+                                float_to_lowcut, lowcut_to_float)
 from mixer.x32_client import build_message
 from mixer.x32_meters import RTA_FREQS, encode_floats, encode_rta
-from mixer.x32_values import fader_to_db, hz_to_eq_freq
+from mixer.x32_values import eq_freq_to_hz, eq_gain_to_db, fader_to_db, hz_to_eq_freq
 
 # A typical bus EQ layout: six parametric bands spread over the spectrum.
 DEFAULT_EQ_HZ = [125, 250, 500, 1000, 2000, 4000]
@@ -61,6 +62,8 @@ def channel_state(routing: tuple[int, int, int, int]) -> dict[str, Any]:
         state[f"{base}/mix/fader"] = 0.75 if n % 3 else 0.6
         state[f"{base}/mix/on"] = 1
         state[f"{base}/mix/pan"] = 0.5
+        state[f"{base}/preamp/hpon"] = 0
+        state[f"{base}/preamp/hpf"] = lowcut_to_float(80)
         state[f"{base}/eq/on"] = 1
         for band, (hz, kind) in enumerate([(100, 0), (400, 2), (2500, 2), (8000, 4)], start=1):
             state[f"{base}/eq/{band}/type"] = kind
@@ -75,6 +78,8 @@ def channel_state(routing: tuple[int, int, int, int]) -> dict[str, Any]:
         state[f"{base}/dyn/mgain"] = 0.0
         state[f"{base}/dyn/attack"] = 0.1
         state[f"{base}/dyn/release"] = 0.5
+    for address in CHLINK_ADDRESSES:
+        state[address] = 1 if address.endswith("/7-8") else 0  # Keys L/R
     for block, value in enumerate(routing):
         state[f"/config/routing/IN/{block * 8 + 1}-{block * 8 + 8}"] = value
     for index in range(128):
@@ -99,6 +104,33 @@ def default_state(routing: tuple[int, int, int, int] = (0, 1, 2, 3)) -> dict[str
     return state
 
 
+def channel_eq_response_db(state: dict, n: int, hz: float) -> float:
+    """Roughly what channel ``n``'s low cut and EQ do to the level at ``hz``."""
+    base = f"/ch/{n:02d}"
+    total = 0.0
+    if state.get(f"{base}/preamp/hpon"):
+        cut = float_to_lowcut(state[f"{base}/preamp/hpf"])
+        total -= 12.0 * max(0.0, math.log2(cut / hz))
+    if not state.get(f"{base}/eq/on"):
+        return total
+    for band in range(1, 5):
+        eq = f"{base}/eq/{band}"
+        kind = int(state[f"{eq}/type"])
+        octaves = math.log2(hz / eq_freq_to_hz(state[f"{eq}/f"]))
+        gain = eq_gain_to_db(state[f"{eq}/g"])
+        if kind == 0:  # low cut
+            total -= 12.0 * max(0.0, -octaves)
+        elif kind == 5:  # high cut
+            total -= 12.0 * max(0.0, octaves)
+        elif kind in (1, 4):  # shelves
+            side = -octaves if kind == 1 else octaves
+            total += gain / (1.0 + math.exp(-4.0 * side))
+        else:  # parametric and vintage
+            q = float_to_log(state[f"{eq}/q"], 10.0, 0.3)
+            total += gain * math.exp(-(octaves * q / 2.0) ** 2)
+    return total
+
+
 class X32Simulator:
     def __init__(
         self,
@@ -106,15 +138,21 @@ class X32Simulator:
         port: int = 0,
         routing: tuple[int, int, int, int] = (0, 1, 2, 3),
         meter_forms: tuple[str, ...] = ("s", "si", "siii"),
+        stepped: bool = False,
     ) -> None:
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind((host, port))
         self._sock.settimeout(0.2)
         self.host, self.port = self._sock.getsockname()
         self.state = default_state(routing)
+        # Like a real console: frequency and Q are kept in the console's own steps.
+        self.stepped = stepped
+        if stepped:
+            self.state = {a: console_step(a, v) for a, v in self.state.items()}
         self.received: list[tuple[str, tuple]] = []  # log of writes, for tests
         self.meter_requests: list[tuple] = []  # log of /meters requests, for tests
         self.meter_forms = meter_forms  # which /meters argument layouts this "console" accepts
+        self.channel_tone: dict[int, dict[int, float]] = {}  # channel -> {octave centre Hz: dB}
         self._subscribers: dict[tuple, float] = {}
         self._meter_subs: dict[tuple, list] = {}  # (sender, group) -> [expires, factor, next_send]
         self._lock = threading.Lock()
@@ -178,6 +216,8 @@ class X32Simulator:
                             sub[0] = time.monotonic() + METER_SECONDS
             return
         if params:
+            if self.stepped:
+                params = (console_step(address, params[0]),) + tuple(params[1:])
             with self._lock:
                 self.state[address] = params[0]
                 self.received.append((address, params))
@@ -274,21 +314,29 @@ class X32Simulator:
             return encode_floats(values)
         # /meters/15: the real-time analyser
         source = int(state.get("/-prefs/rta/source", 72))
-        level = 0.0
-        bump_hz = None
         if 2 <= source <= 33:
-            n = source - 1
-            level = 20 * math.log10(max(self._channel_amplitude(n, state, t), 1e-4))
-            bump_hz = 120.0 + 260.0 * (n % 8)
-        elif source in (72, 73):
-            level = -14.0
+            db = self._channel_spectrum(source - 1, state, t)
+        else:
+            level = -14.0 if source in (72, 73) else 0.0
+            db = [-42.0 - 3.5 * math.log2(f / 200.0) + (level + 14.0) * 0.5 for f in RTA_FREQS]
+        return encode_rta([v + self._rng.uniform(-1.5, 1.5) for v in db])
+
+    def _channel_spectrum(self, n: int, state: dict, t: float) -> list[float]:
+        """Flat at -40 dB, moved by the input level, the channel's tone and its EQ."""
+        amplitude = self._channel_amplitude(n, state, t)
+        if not amplitude:
+            return [-100.0] * len(RTA_FREQS)  # nothing plugged in
+        level = -40.0 + 20 * math.log10(max(amplitude, 1e-4) / 0.05)
+        post_eq = int(state.get("/-prefs/rta/pos", 1)) != 0
+        tone = self.channel_tone.get(n, {})
+        half = math.sqrt(2.0)
         db = []
-        for i, f in enumerate(RTA_FREQS):
-            value = -42.0 - 3.5 * math.log2(f / 200.0) + (level + 14.0) * 0.5
-            if bump_hz:
-                value += 14.0 * math.exp(-(math.log2(f / bump_hz) / 0.5) ** 2)
-            db.append(value + self._rng.uniform(-1.5, 1.5))
-        return encode_rta(db)
+        for f in RTA_FREQS:
+            value = level + sum(v for c, v in tone.items() if c / half <= f < c * half)
+            if post_eq:
+                value += channel_eq_response_db(state, n, f)
+            db.append(value)
+        return db
 
     def _broadcast(self, address: str, value: Any, exclude: Any) -> None:
         now = time.monotonic()

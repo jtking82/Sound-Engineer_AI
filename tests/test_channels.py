@@ -150,3 +150,50 @@ def test_decode_with_missing_values_gives_none_not_errors():
     band = c.decode_eq_band(lambda a: None, "/ch/01", 1)
     assert band["f"] is None and band["g"] is None and band["type_name"] is None
     assert c.decode_dynamics(lambda a: None, "/ch/01")["ratio"] is None
+
+
+# --------------------------------------------------------------------- band type, low cut, playback
+
+
+def test_lowcut_scale_round_trips_and_hits_the_ends():
+    assert c.lowcut_to_float(20) == pytest.approx(0.0)
+    assert c.lowcut_to_float(400) == pytest.approx(1.0)
+    assert c.float_to_lowcut(c.lowcut_to_float(100)) == pytest.approx(100, rel=1e-6)
+
+
+def test_playback_comes_from_card_routing_only():
+    r = {0: 0, 1: 1, 2: 18, 3: 3}  # In17-24 from the card
+    assert c.is_playback(18, r)
+    assert not c.is_playback(5, r)
+    assert not c.is_playback(None, r)
+    assert not c.is_playback(18, {0: 0, 1: 1})  # routing unknown: not playback
+
+
+def test_encode_setting_type_and_lowcut():
+    assert c.encode_setting("eq2_type", 2) == ("/eq/2/type", 2)
+    assert c.encode_setting("lowcut_on", True) == ("/preamp/hpon", 1)
+    tail, v = c.encode_setting("lowcut_hz", 100)
+    assert tail == "/preamp/hpf" and v == pytest.approx(0.54)  # the console step nearest 100 Hz
+
+
+def test_frequencies_and_q_are_sent_in_the_consoles_steps():
+    for param, value, steps in (("eq1_f", 250, 200), ("eq3_f", 3000, 200), ("eq2_q", 2.0, 71)):
+        v = c.encode(param, value)[1]
+        assert v * steps == pytest.approx(round(v * steps), abs=1e-9), param
+    assert c.encode("eq1_f", 250)[1] == pytest.approx(0.365)
+    assert c.encode_setting("lowcut_hz", 80)[1] * 100 == pytest.approx(round(c.lowcut_to_float(80) * 100))
+    # What a console returns for one of its own steps names that step by its roundest value.
+    assert c.round_eq_hz(c.eq_freq_to_hz(c.encode("eq1_f", 250)[1])) == 250
+    assert c.round_eq_hz(c.eq_freq_to_hz(c.encode("eq1_f", 1000)[1])) == 1000
+    assert c.round_lowcut_hz(c.float_to_lowcut(c.encode_setting("lowcut_hz", 100)[1])) == 100
+    assert c.console_step("/ch/05/eq/2/f", 0.3333) == pytest.approx(0.335)
+    assert c.console_step("/ch/05/eq/2/g", 0.3333) == 0.3333  # gains are not stepped here
+    with pytest.raises(c.ParamError):
+        c.encode_setting("eq2_type", 6)
+    assert not c.is_valid_param("eq2_type") and not c.is_valid_param("lowcut_on")
+
+
+def test_eq_addresses_cover_the_strip():
+    a = c.eq_addresses(5)
+    assert a[0] == "/ch/05/eq/on" and a[-2:] == ["/ch/05/preamp/hpon", "/ch/05/preamp/hpf"]
+    assert len(a) == 1 + 16 + 2

@@ -14,7 +14,10 @@ now?" It enforces
 * a master "hands off" switch that blocks all writes.
 
 It also remembers each control's original value so every change the app
-made can be reverted in one step.
+made can be reverted in one step. Besides dB controls, this covers
+"settings" (band type, frequency, Q, EQ on/off, low cut), which are kept as
+raw console values: types and switches are compared exactly, frequency, Q and
+low cut within half a console step.
 """
 
 from __future__ import annotations
@@ -22,6 +25,8 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass, asdict
 from typing import Optional
+
+from mixer.x32_channels import setting_tolerance
 
 
 class Origin(str, enum.Enum):
@@ -66,6 +71,11 @@ def scope_of(address: str) -> str:
 EQ_STEP_DB = 0.25  # the X32 EQ gain resolution
 
 
+def _same_setting(address: str, a: float, b: float) -> bool:
+    """Settings are raw values: frequency, Q and low cut match within half a console step."""
+    return abs(a - b) <= setting_tolerance(address) + 1e-9
+
+
 class SafetyGuard:
     def __init__(self, limits: Optional[Limits] = None) -> None:
         self.limits = limits or Limits()
@@ -75,6 +85,9 @@ class SafetyGuard:
         self._last_change: dict[str, float] = {}
         self._last_set_db: dict[str, float] = {}
         self._seen_db: dict[str, float] = {}
+        # Settings are kept apart from the dB maps so touched() and baseline() stay dB-only.
+        self._last_set_raw: dict[str, float] = {}
+        self._seen_raw: dict[str, float] = {}
         self._hold_until: dict[str, float] = {}  # keyed by mix, see scope_of()
 
     # ------------------------------------------------------------------ planning
@@ -94,7 +107,7 @@ class SafetyGuard:
             return Plan(False, current_db, 0.0, reason)
 
         if self.hands_off:
-            return refuse("Hands-off is on, so nothing will be changed.")
+            return refuse("Hands off is on, so nothing will be changed.")
         if abs(delta_db) < 0.05:
             return refuse("No change needed.")
         if origin == Origin.AUTO:
@@ -147,6 +160,9 @@ class SafetyGuard:
             self._original_raw[address] = before_raw
         self._last_change[address] = now
         self._last_set_db[address] = new_db
+        # The console does not echo our writes, so this is now the last known value:
+        # a person putting the old one back must count as a change.
+        self._seen_db[address] = new_db
 
     def note_external(self, address: str, db: float, raw: float, now: float) -> bool:
         """A value arrived from the console. Returns True if a person moved it.
@@ -177,18 +193,58 @@ class SafetyGuard:
             self._original_raw[address] = raw
             self._last_set_db[address] = db
 
+    def commit_setting(self, address: str, before_raw: float, new_raw: float, now: float) -> None:
+        """Record that a setting (anything but a dB control) was actually written."""
+        self._original_raw.setdefault(address, before_raw)
+        self._last_change[address] = now
+        self._last_set_raw[address] = new_raw
+        self._seen_raw[address] = new_raw  # as in commit()
+
+    def note_external_setting(self, address: str, raw: float, now: float) -> bool:
+        """note_external() for a setting. Returns True if a person changed it."""
+        ours = self._last_set_raw.get(address)
+        previous = self._seen_raw.get(address)
+        self._seen_raw[address] = raw
+        if ours is not None and _same_setting(address, raw, ours):
+            return False
+        if previous is None or _same_setting(address, raw, previous):
+            return False
+        self.manual_setting(address, raw, now)
+        return True
+
+    def manual_setting(self, address: str, raw: float, now: float) -> None:
+        """A person changed a setting: hold its mix and keep their value."""
+        self._seen_raw[address] = raw
+        self.hold(scope_of(address), now)
+        if address in self._last_set_raw:  # the person's value is the new starting point
+            self._original_raw[address] = raw
+            self._last_set_raw[address] = raw
+
+    def hold(self, scope: str, now: float) -> None:
+        """Pause automatic changes to a mix, e.g. 'ch/08'."""
+        self._hold_until[scope] = now + self.limits.external_hold_s
+
     def baseline(self, address: str) -> Optional[float]:
         return self._baseline_db.get(address)
 
     def touched(self) -> list[str]:
         return list(self._baseline_db)
 
+    def has_reverts(self) -> bool:
+        """Whether there is anything, gain or setting, to put back."""
+        return bool(self._original_raw)
+
     def take_reverts(self) -> list[tuple[str, float]]:
         """Original raw values of everything the app changed; clears the record."""
         items = list(self._original_raw.items())
+        # The caller writes these back, unechoed, so they become the last known values.
+        self._seen_db.update(self._baseline_db)
+        for address in self._last_set_raw:
+            self._seen_raw[address] = self._original_raw[address]
         self._baseline_db.clear()
         self._original_raw.clear()
         self._last_change.clear()
         self._last_set_db.clear()
+        self._last_set_raw.clear()
         self._hold_until.clear()
         return items

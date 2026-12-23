@@ -164,3 +164,103 @@ def test_damaged_settings_file_falls_back_to_safe_defaults(tmp_path):
     path.write_text(json.dumps({"mode": "auto", "stream_matrix": 99, "eq_max_cut_db": -5, "junk": 1}))
     s = settings_store.load(path)
     assert (s.stream_matrix, s.eq_max_cut_db) == (1, 4.0)  # out-of-range values replaced
+
+
+# ---------------------------------------------------------------------- channel EQ
+
+
+def with_channel_5(w):
+    """Give the app one named channel, as if it had been read from the console."""
+    channels = w.engine.channel_help.channels
+    channels.update({5: "Acoustic"}, set(), set())
+    return channels
+
+
+def test_channel_setup_needs_pin(web):
+    w = web(access_pin="4321")
+    channels = with_channel_5(w)
+    body = {"kinds": {"5": "bass"}, "names": {"5": "Acoustic"}}
+    assert w.post("channel_setup", body)[0] == 401
+    assert channels.helped_kind(5) == "leave_alone"
+    status, reply = w.post("channel_setup", body, headers={"X-Pin": "4321"})
+    assert status == 200 and reply["ok"]
+    assert channels.helped_kind(5) == "bass"
+
+
+def test_pausing_listening_needs_no_pin(web):
+    w = web(access_pin="4321")
+    listening = lambda: w.engine.channel_help.snapshot(w.engine._clock())["listening"]
+    status, reply = w.post("channel_listen", {"on": False})
+    assert status == 200 and reply["ok"] and listening()["paused"] == "button"
+    for body in ({"on": True}, {}, {"on": 0}, {"on": "false"}):
+        assert w.post("channel_listen", body)[0] == 401
+    assert listening()["paused"] == "button"
+    status, reply = w.post("channel_listen", {"on": True}, headers={"X-Pin": "4321"})
+    assert status == 200 and reply["ok"] and listening()["paused"] != "button"
+
+
+@pytest.mark.parametrize("body", [{}, {"on": 0}, {"on": "false"}, {"on": None}])
+def test_channel_listen_needs_true_or_false(web, body):
+    w = web()
+    reply = w.post("channel_listen", body)[1]
+    assert reply == {"ok": False, "message": "Choose pause or resume."}
+
+
+@pytest.mark.parametrize("kinds", [
+    None, [1, 2], "5", {"five": "bass"}, {"0": "bass"}, {"33": "bass"}, {"-1": "bass"},
+    {" 5": "bass"}, {"²": "bass"}, {"9" * 5000: "bass"}, {"5": 3}, {"5": None},
+    {"5": ["bass"]}, {"5": "bass", "x": "bass"},
+])
+def test_channel_setup_rejects_bad_body(web, kinds):
+    w = web()
+    channels = with_channel_5(w)
+    status, reply = w.post("channel_setup", {"kinds": kinds, "names": {"5": "Acoustic"}})
+    assert status == 200
+    assert reply == {"ok": False, "message": "That channel list was not valid."}
+    assert channels.helped_kind(5) == "leave_alone"
+
+
+@pytest.mark.parametrize("names", [
+    "missing", None, [], "Acoustic", {"5": 3}, {"5": None}, {"x": "Acoustic"}, {"33": "Acoustic"},
+])
+def test_channel_setup_needs_the_names_that_were_shown(web, names):
+    w = web()
+    channels = with_channel_5(w)
+    body = {"kinds": {"5": "bass"}}
+    if names != "missing":
+        body["names"] = names
+    reply = w.post("channel_setup", body)[1]
+    assert reply == {"ok": False, "message": "That channel list was not valid."}
+    assert channels.helped_kind(5) == "leave_alone"
+
+
+CHANGED = "The channel list changed while you were choosing. Please check it again."
+
+
+@pytest.mark.parametrize("names", [{"5": "Guitar"}, {}, {"5": "Acoustic", "6": "Bass"}])
+def test_channel_setup_refuses_a_list_that_changed_meanwhile(web, names):
+    w = web()
+    channels = with_channel_5(w)
+    reply = w.post("channel_setup", {"kinds": {}, "names": names})[1]
+    assert reply == {"ok": False, "message": CHANGED}
+    assert channels.helped_kind(5) == "leave_alone" and channels.needs_setup
+
+
+def test_channel_fresh_needs_pin_and_a_channel_number(web):
+    w = web(access_pin="4321")
+    with_channel_5(w).confirm({})
+    pin = {"X-Pin": "4321"}
+    assert w.post("channel_fresh", {"n": 5})[0] == 401
+    for body in ({}, {"n": "5"}, {"n": True}, {"n": 5.0}):
+        reply = w.post("channel_fresh", body, headers=pin)[1]
+        assert reply == {"ok": False, "message": "That channel is not valid."}
+    assert w.post("channel_fresh", {"n": 99}, headers=pin)[1]["ok"] is False
+    status, reply = w.post("channel_fresh", {"n": 5}, headers=pin)
+    assert status == 200 and reply["ok"]
+
+
+def test_state_includes_channel_help(web):
+    w = web()
+    with_channel_5(w)
+    state = json.loads(w.call("GET", "/api/state")[2])
+    assert [c["n"] for c in state["channel_help"]["channels"]] == [5]

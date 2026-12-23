@@ -129,3 +129,27 @@ Its keep-alive fix (ask the console for `/status` so a quiet console still looks
 Brought the read-only Planning Center code from `feature/service-order-display` into the booth app instead of running a second server: `planning_center/` (client, parsing, offline cache), `app/service_state.py`, `app/service_sync.py` and `app/service_demo.py`, plus `app/pco_settings.py` for `.env`. The panel is `app/static/service.js` and `service.css`; endpoints are `GET /api/service` and `POST /api/service_step` (Previous/Next, refused while following Services LIVE, no PIN needed because it only moves a marker on the screens). The practice-room buttons moved below it. Added `httpx` to the requirements.
 
 Checked read-only against the real Planning Center: the next plan's headers, items, songs and keys parse as the code expects. Not yet checked: Services LIVE, which needs the booth computer's own token.
+
+## Channel EQ help
+
+**Status:** Implemented and tested against a simulated X32; not yet verified on the real board  
+**Branch:** `feature/channel-eq`  
+**Tests:** 509 passing (`python -m pytest`)
+
+### What was added
+
+- A one-time Channel setup: the app guesses each channel's instrument from its name and a person confirms the list. Channels fed from the USB card (playback) are always left alone.
+- A starting EQ (low cut and up to three bands) offered for flat channels, always needing approval. Start fresh offers it for a channel that already has EQ, with before and after.
+- Listening to one channel at a time through the console's own analyser (RTA), then suggesting small EQ changes through the existing modes, safety guard and change log.
+- Pause channel listening, a Channels section on the Dashboard, and Put everything back covering channels.
+- Low cut, channel links and EQ-shaped RTA readings in the simulator, so the whole loop runs in tests.
+
+### Decisions
+
+- Network only: the USB card carries the playback stems, so channels cannot be sent to the booth computer as audio.
+- The console has one RTA, so the app saves its setting, borrows it and restores it. Using the spectrum on the Mixer page or the console pauses listening.
+- Never touched: preamp gain, phantom power, faders, mutes, pan, routing, sends and dynamics. Channel EQ does not need the room microphone.
+
+### Still to check on site
+
+RTA source numbering and band centres, low cut scaling, where the P16 feed is taken, and which channels the routing marks as playback. The checklist is in the startup guide.

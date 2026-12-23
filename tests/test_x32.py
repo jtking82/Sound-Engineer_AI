@@ -1,7 +1,9 @@
+import threading
 import time
 
 import pytest
 
+from mixer.x32_channels import lowcut_to_float
 from mixer.x32_client import X32Client
 from mixer.x32_simulator import X32Simulator
 from mixer.x32_values import (
@@ -87,6 +89,13 @@ def test_get_and_set_round_trip(client, console):
     assert client.get_float("/main/st/mix/fader") == pytest.approx(0.6)
 
 
+def test_simulator_has_lowcut_and_links(client):
+    assert client.get("/ch/05/preamp/hpon") == (0,)
+    assert client.get_float("/ch/05/preamp/hpf") == pytest.approx(lowcut_to_float(80))
+    assert client.get("/config/chlink/7-8") == (1,)  # Keys L/R
+    assert client.get("/config/chlink/1-2") == (0,)
+
+
 def test_unknown_address_times_out(client):
     assert client.get("/nonsense/path", timeout=0.3) is None
 
@@ -108,3 +117,27 @@ def test_no_console_means_connect_fails_but_does_not_raise():
         assert not c.online
     finally:
         c.close()
+
+
+def test_a_late_connect_after_close_starts_nothing(console):
+    c = X32Client(console.host, console.port)
+    c.close()
+    before = threading.active_count()
+    assert c.connect(timeout=0.3) is False
+    assert c._threads == [] and c._sock is None
+    assert threading.active_count() == before
+
+
+def test_sending_after_close_is_a_clear_error(client):
+    client.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        client.send("/xremote")
+    with pytest.raises(RuntimeError, match="closed"):
+        client.set("/main/st/mix/fader", 0.5)
+
+
+def test_close_wakes_a_waiting_read(client, console):
+    started = time.monotonic()
+    threading.Timer(0.2, client.close).start()
+    assert client.get("/nonsense/path", timeout=3.0) is None
+    assert time.monotonic() - started < 1.5

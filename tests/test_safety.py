@@ -1,6 +1,7 @@
 import pytest
 
 from ai.safety import Limits, Origin, SafetyGuard
+from mixer import x32_channels as xc
 
 ADDR = "/main/st/eq/2/g"
 
@@ -135,3 +136,135 @@ def test_revert_returns_original_raw_values_once():
     assert g.take_reverts() == [(ADDR, 0.5)]
     assert g.take_reverts() == []
     assert g.baseline(ADDR) is None
+
+
+def test_settings_are_reverted():
+    g = SafetyGuard()
+    g.commit_setting("/ch/05/eq/2/type", 0, 2, now=0)
+    g.commit_setting("/ch/05/eq/2/type", 2, 3, now=1)          # second write keeps the first original
+    assert dict(g.take_reverts()) == {"/ch/05/eq/2/type": 0}
+
+
+def test_person_changing_a_setting_holds_the_channel():
+    g = SafetyGuard()
+    g.commit_setting("/ch/05/preamp/hpf", 0.3, 0.5, now=0)
+    assert not g.note_external_setting("/ch/05/preamp/hpf", 0.5, now=1)     # our own echo
+    assert g.note_external_setting("/ch/05/preamp/hpf", 0.6, now=2)
+    plan = g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=3)
+    assert not plan.allowed and "by hand" in plan.reason
+    assert dict(g.take_reverts())["/ch/05/preamp/hpf"] == 0.6              # person's value is the new start
+
+
+def test_hold_for_a_partner_channel():
+    g = SafetyGuard(); g.hold("ch/08", now=0)
+    assert not g.plan("/ch/08/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=1).allowed
+
+
+def test_first_setting_reading_is_not_a_person_and_settings_compare_exactly():
+    g = SafetyGuard()
+    hpf = "/ch/05/preamp/hpf"
+    assert not g.note_external_setting(hpf, 0.3, now=0)          # first sighting
+    assert not g.note_external_setting(hpf, 0.30005, now=1)      # within 1e-4
+    assert g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=2).allowed
+    assert g.note_external_setting(hpf, 0.31, now=3)             # far below the dB echo tolerance
+    assert not g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=4).allowed
+    assert g.take_reverts() == []                                # never written, nothing to undo
+
+
+def test_manual_setting_holds_and_becomes_the_new_original():
+    g = SafetyGuard()
+    on, hpf = "/ch/05/eq/on", "/ch/05/preamp/hpf"
+    g.commit_setting(on, 0, 1, now=0)
+    g.manual_setting(on, 0, now=1)
+    g.manual_setting(hpf, 0.4, now=1)                            # never written by the app
+    assert not g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=2).allowed
+    assert not g.note_external_setting(on, 0, now=3)             # echo of the Mixer page change
+    assert not g.note_external_setting(hpf, 0.4, now=3)
+    assert g.take_reverts() == [(on, 0)]
+
+
+def test_settings_stay_out_of_the_db_change_list_and_are_forgotten_after_undo():
+    g = SafetyGuard()
+    kind = "/ch/05/eq/2/type"
+    g.commit(ADDR, 0.0, 0.5, -1.0, now=0)
+    g.commit_setting(kind, 0, 2, now=0)
+    assert g.touched() == [ADDR]
+    assert g.baseline(kind) is None
+    assert dict(g.take_reverts()) == {ADDR: 0.5, kind: 0}
+    assert g.take_reverts() == []
+    # the old last-set value is no longer mistaken for our own echo
+    g.note_external_setting(kind, 0, now=1)
+    assert g.note_external_setting(kind, 2, now=2)
+
+
+def test_person_putting_a_setting_back_is_a_hand_change():
+    g = SafetyGuard()
+    on = "/ch/05/eq/on"
+    assert not g.note_external_setting(on, 0, now=0)
+    g.commit_setting(on, 0, 1, now=1)                  # the console does not echo our write
+    assert g.note_external_setting(on, 0, now=2)
+    assert not g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=3).allowed
+    assert g.take_reverts() == [(on, 0)]
+
+
+def test_person_putting_a_gain_back_is_a_hand_change():
+    g = SafetyGuard()
+    gain = "/ch/05/eq/2/g"
+    assert not g.note_external(gain, -0.0, 0.5, now=0)
+    g.commit(gain, 0.0, 0.5, -1.0, now=1)
+    assert not g.note_external(gain, -1.0, 0.4667, now=2)     # our own echo is still not a person
+    assert g.note_external(gain, 0.0, 0.5, now=3)
+    assert not g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=4).allowed
+
+
+def test_person_putting_a_gain_back_without_any_echo_is_a_hand_change():
+    g = SafetyGuard()
+    gain = "/ch/05/eq/2/g"
+    assert not g.note_external(gain, -0.0, 0.5, now=0)
+    g.commit(gain, 0.0, 0.5, -1.0, now=1)
+    assert g.note_external(gain, 0.0, 0.5, now=2)
+    assert not g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=3).allowed
+
+
+def test_reading_back_what_undo_wrote_is_not_a_person():
+    g = SafetyGuard()
+    gain, on = "/ch/05/eq/2/g", "/ch/05/eq/on"
+    g.note_external(gain, 0.0, 0.5, now=0)
+    g.note_external_setting(on, 0, now=0)
+    g.commit(gain, 0.0, 0.5, -1.0, now=1)
+    g.commit_setting(on, 0, 1, now=1)
+    g.take_reverts()
+    assert not g.note_external(gain, 0.0, 0.5, now=2)
+    assert not g.note_external_setting(on, 0, now=2)
+
+
+def test_has_reverts_covers_gains_and_settings():
+    guard = SafetyGuard()
+    assert not guard.has_reverts()
+    guard.commit_setting("/ch/05/preamp/hpon", 0, 1, 0.0)
+    assert guard.has_reverts()
+    guard.take_reverts()
+    assert not guard.has_reverts()
+    guard.commit("/ch/05/eq/2/g", 0.0, 0.5, -1.0, 0.0)
+    assert guard.has_reverts()
+
+
+@pytest.mark.parametrize("address, steps", [
+    ("/ch/05/eq/2/f", xc.EQ_FREQ_STEPS), ("/ch/05/eq/2/q", xc.EQ_Q_STEPS),
+    ("/ch/05/preamp/hpf", xc.LOWCUT_STEPS),
+])
+def test_stepped_settings_compare_at_half_a_console_step(address, steps):
+    g = SafetyGuard()
+    g.commit_setting(address, 0.2, 0.5, now=0)
+    # A console whose steps are a little different reads back within half a step: not a person.
+    assert not g.note_external_setting(address, 0.5 + 0.45 / steps, now=1)
+    assert g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=2).allowed
+    assert g.note_external_setting(address, 0.5 + 1.0 / steps, now=3)  # a whole step: a person
+
+
+def test_types_and_switches_still_compare_exactly():
+    g = SafetyGuard()
+    g.commit_setting("/ch/05/eq/2/type", 0, 2, now=0)
+    assert g.note_external_setting("/ch/05/eq/2/type", 3, now=1)
+    g.commit_setting("/ch/05/eq/on", 0, 1, now=2)
+    assert g.note_external_setting("/ch/05/eq/on", 0, now=3)

@@ -1,7 +1,7 @@
 "use strict";
 
 // Mixer page: channel strips, spectrum, preamp gain, EQ and compressor.
-// Uses el(), $, api() and toast() from app.js. No libraries, no internet needed.
+// Uses el(), $, api(), toast() and pausedText() from app.js. No libraries, no internet needed.
 
 (() => {
   const MINUS = "\u2212";
@@ -746,8 +746,10 @@
     else if (!snap.online) { text = "Not connected to the console. These are the last values seen, and nothing can be changed."; bad = true; }
     else if (snap.hands_off) text = "Hands off is on. These controls will not change anything.";
     else if (live && !live.receiving && snap.channels.every((c) => c.fader_db == null)) text = "Reading the channels from the console.";
+    else if (snap.listening && ["spectrum", "unreadable"].includes(snap.listening.paused)) text = pausedText(snap.listening);
+    else if (snap.listening && snap.listening.channel != null) text = `The app is using the spectrum to listen to channel ${snap.listening.channel}.`;
     note.hidden = !text;
-    note.textContent = text;
+    if (note.textContent !== text) note.textContent = text;   // so it is read out only once
     note.classList.toggle("bad", bad);
     const waiting = $("#spec-wait");
     if (!(live && live.rta)) {

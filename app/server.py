@@ -79,6 +79,21 @@ def _coerce(key: str, value: Any) -> Any:
         raise SettingsError(f"{label} is not a valid value.") from None
 
 
+def _by_channel(value: Any) -> Optional[dict[int, str]]:
+    """``{"5": "bass"}`` from the page as ``{5: "bass"}``; None if it isn't that."""
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for key, text in value.items():
+        # Length first: int() refuses very long strings with an error.
+        if not (len(key) <= 2 and key.isascii() and key.isdigit() and 1 <= int(key) <= 32):
+            return None
+        if not isinstance(text, str):
+            return None
+        out[int(key)] = text
+    return out
+
+
 def local_addresses() -> list[str]:
     """Addresses an iPad on the same network could use to reach this computer."""
     found = []
@@ -150,6 +165,8 @@ class DashboardServer:
             return body.get("on") is False
         if action == "service_step":  # only moves the place marker on the screens
             return True
+        if action == "channel_listen":  # pausing puts the console's analyser back
+            return body.get("on") is False
         return False
 
     # ------------------------------------------------------------------ actions
@@ -197,6 +214,22 @@ class DashboardServer:
             return e.set_scenario(str(body.get("name", "")))
         if action == "settings":
             return self._update_settings(body)
+        if action == "channel_setup":
+            # The names the page showed, so a list that changed meanwhile isn't confirmed.
+            kinds, names = _by_channel(body.get("kinds")), _by_channel(body.get("names"))
+            if kinds is None or names is None:
+                return False, "That channel list was not valid."
+            return e.confirm_channels(kinds, names)
+        if action == "channel_listen":
+            on = body.get("on")
+            if not isinstance(on, bool):
+                return False, "Choose pause or resume."
+            return e.set_channel_listening(on)
+        if action == "channel_fresh":
+            n = body.get("n")
+            if isinstance(n, bool) or not isinstance(n, int):
+                return False, "That channel is not valid."
+            return e.offer_fresh(n)
         bank = e.channels
         if action == "channel":
             return bank.set_param("channel", body.get("n"), str(body.get("param", "")), body.get("value"))

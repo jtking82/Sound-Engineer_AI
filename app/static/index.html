@@ -57,6 +57,17 @@
       </div>
       <p id="mode-help" class="help"></p>
 
+      <div id="chan" class="chan" hidden>
+        <h2>Channels</h2>
+        <p id="chan-listening" class="help" aria-live="polite" hidden></p>
+        <ul id="chan-list" class="plain chan-list"></ul>
+        <div class="chan-actions">
+          <button id="chan-more" type="button" hidden>Show all channels</button>
+          <button id="chan-listen" type="button">Pause channel listening</button>
+          <button id="chan-setup" type="button">Set up channels</button>
+        </div>
+      </div>
+
       <h2>Volume</h2>
       <div id="mixes" class="mixes"></div>
 
@@ -195,11 +206,27 @@
   <dialog id="dlg-auto">
     <h2>Turn on Auto?</h2>
     <p>The app will make small changes to the main mix by itself, one step at a time, inside the safety limits.
-       Moving any control on the main mix yourself pauses it for a minute. Hands off stops it at once.</p>
+       It also makes small EQ cuts on the channels you confirmed, within the same limits.
+       Moving any control on the main mix yourself pauses it for a minute, and changing a channel's EQ
+       by hand pauses that channel. Hands off stops it at once.</p>
     <div class="dlg-actions">
       <button type="button" id="auto-cancel">Not now</button>
       <button type="button" class="primary" id="auto-ok">Turn on Auto</button>
     </div>
+  </dialog>
+
+  <dialog id="dlg-channels" aria-labelledby="h-dlg-channels">
+    <form method="dialog" id="form-channels">
+      <h2 id="h-dlg-channels">Channel setup</h2>
+      <p>Check what is on each channel, then confirm. The app never changes a channel set to Leave alone.</p>
+      <div id="setup-rows" class="setup-rows"></div>
+      <button type="button" id="setup-more" hidden>Show all channels</button>
+      <p id="setup-error" class="error" role="alert" hidden></p>
+      <div class="dlg-actions">
+        <button type="button" id="setup-cancel">Not now</button>
+        <button type="submit" class="primary" id="setup-ok">Confirm</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="dlg-pin">
