@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import math
 import threading
+import time
 from typing import Callable, Optional
 
 from ai.channel_judge import group_rta
@@ -29,6 +30,9 @@ READ_TIMEOUT = 0.5
 # A dropped console is only noticed after OFFLINE_AFTER_SECONDS, so it may not
 # have received anything sent during that time.
 UNCONFIRMED_SECONDS = OFFLINE_AFTER_SECONDS + 10.0
+# After the console's analyser setting could not be read, wait this long before
+# asking again, so a tick never waits on the console every time.
+UNREADABLE_RETRY_SECONDS = 30.0
 
 
 class RtaListener:
@@ -56,7 +60,10 @@ class RtaListener:
         self._lost = False  # the console dropped off while borrowing
         self._channel: Optional[int] = None  # being visited, or next in line
         self._started: Optional[float] = None  # start of the current visit
+        self._heard_from = 0.0  # time.monotonic() from which frames belong to this visit
         self._frames: list[list[float]] = []
+        self._wanted = False  # the last tick had channels to listen to
+        self._unreadable_until: Optional[float] = None  # don't read the setting again before
         self._button = False
         self._hands_off = False
         self._hold_until: Optional[float] = None
@@ -68,14 +75,17 @@ class RtaListener:
         """Carry the visits on. Returns (channel, reading) when a visit finishes."""
         client = self._get_client()
         with self._lock:
+            self._wanted = bool(channels)
             if client is None or not client.online:
                 if self._saved is not None:
                     self._lost = True
                     self._started = None
                 return None
             restore_due = self._restore_due
+            waiting = self._unreadable_until is not None and now < self._unreadable_until
         if restore_due:  # comes first, even while paused or with Hands off on
-            self._finish_restore(client)
+            if not waiting and not self._finish_restore(client):
+                self._unreadable(now)
             return None
 
         with self._lock:
@@ -85,10 +95,14 @@ class RtaListener:
             generation = self._generation
 
         if need_read:
+            if waiting:
+                return None
             current = self._read(client)
             if current is None:
+                self._unreadable(now)
                 return None
             with self._lock:
+                self._unreadable_until = None
                 if generation != self._generation:
                     return None
                 self._adopt(current)
@@ -110,9 +124,11 @@ class RtaListener:
             if elapsed < self.settle_s:
                 return None
             feed = self._get_feed()
-            frame = None if feed is None else feed.frame(xm.RTA)
-            if frame is not None:
-                self._frames.append(frame)
+            latest = None if feed is None else feed.latest(xm.RTA)
+            # Only frames that arrived after the analyser settled on this channel: an
+            # older one may be of the channel before.
+            if latest is not None and latest[1] >= self._heard_from:
+                self._frames.append(latest[0])
             if elapsed < self.settle_s + self.dwell_s:
                 return None
             result = None
@@ -141,9 +157,14 @@ class RtaListener:
             self.release()
 
     def person_used_rta(self, now: float) -> None:
-        """Someone chose a spectrum: leave it as they set it and wait."""
+        """Someone chose a spectrum: leave it as they set it and wait.
+
+        Only if the app is using the analyser or about to: with nothing to listen
+        to (Watch, or no confirmed channels) there is nothing to pause.
+        """
         with self._lock:
-            self._person(now)
+            if self._saved is not None or self._restore_due or self._wanted:
+                self._person(now)
 
     def console_reported(self, address: str, value: int, now: float) -> None:
         """The console sent its analyser source or position."""
@@ -197,21 +218,28 @@ class RtaListener:
                 return
         self._finish_restore(client)
 
-    def _finish_restore(self, client: X32Client) -> None:
-        """Back after a drop: restore only if the console is still where we left it."""
+    def _finish_restore(self, client: X32Client) -> bool:
+        """Back after a drop: restore only if the console is still where we left it.
+
+        Returns False if the console's setting could not be read.
+        """
         with self._lock:
             self._reading = True
         current = self._read(client)
         with self._lock:
             self._reading = False
+            if current is None:
+                return False
+            self._unreadable_until = None
             # Not due any more if a person chose a spectrum meanwhile.
-            if current is None or not self._restore_due:
-                return
+            if not self._restore_due:
+                return True
             sources, saved = self._left
             self._restore_due = False
             self._left = None
             if current[0] in sources:
                 self._restore(client, saved)
+            return True
 
     @property
     def borrowing(self) -> bool:
@@ -225,6 +253,9 @@ class RtaListener:
             paused = self._blocked(now)
             if paused is None and (client is None or not client.online):
                 paused = "offline"
+            if (paused is None and (self._wanted or self._restore_due)
+                    and self._unreadable_until is not None and now < self._unreadable_until):
+                paused = "unreadable"
             listening = paused is None and self._started is not None
             resume = None
             if paused == "spectrum":
@@ -246,6 +277,10 @@ class RtaListener:
         if self._hold_until is not None and now < self._hold_until:
             return "spectrum"
         return None
+
+    def _unreadable(self, now: float) -> None:
+        with self._lock:
+            self._unreadable_until = now + UNREADABLE_RETRY_SECONDS
 
     def _person(self, now: float) -> None:
         self._generation += 1
@@ -285,6 +320,8 @@ class RtaListener:
     def _visit(self, client: X32Client, now: float) -> None:
         source = 1 + self._channel
         self._started = now
+        # The meter feed stamps frames with time.monotonic(), which is what the engine's clock is.
+        self._heard_from = time.monotonic() + self.settle_s
         self._frames = []
         self._sent = [(t, s) for t, s in self._sent if now - t < UNCONFIRMED_SECONDS]
         self._sent.append((now, source))

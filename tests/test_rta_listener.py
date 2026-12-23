@@ -46,12 +46,14 @@ def rig():
     listener = RtaListener(lambda: link, lambda: feed,
                            settle_s=0.3, dwell_s=0.6, resume_after_s=2)
     listener.link = link
-    assert client.connect()
-    feed.start()
-    yield sim, client, listener
-    feed.stop()
-    client.close()
-    sim.stop()
+    try:  # one failure stays one failure: nothing is left running
+        assert client.connect()
+        feed.start()
+        yield sim, client, listener
+    finally:
+        feed.stop()
+        client.close()
+        sim.stop()
 
 
 def run_until(listener, channels, done, timeout=10.0):
@@ -249,6 +251,7 @@ def test_hands_off_restores_at_once(rig):  # Review Focus 5
     assert status(lst)["paused"] == "hands_off"
     assert lst.tick(time.monotonic(), [5]) is None
     lst.release()
+    assert client.get("/info") is not None  # anything sent above has landed too
     assert len(sim.received) == writes
     lst.hands_off(False)
     assert status(lst)["paused"] == "button"
@@ -351,6 +354,7 @@ def test_restore_waits_for_the_console_to_come_back(rig, how):
 ], ids=["mixer_page", "console"])
 def test_a_person_cancels_the_pending_restore(rig, how):
     sim, client, lst = rig
+    lst.resume_after_s = 60  # the checks below must not outlast the hold
     release_offline(lst)
     how(sim, lst)
     assert wait_for(lambda: status(lst)["paused"] == "spectrum")
@@ -381,9 +385,96 @@ def test_network_errors_do_not_escape(rig):
     sim, client, lst = rig
     borrow(lst, 5)
 
-    def broken(*args):
+    def broken(*args, **kwargs):
         raise OSError("network down")
 
     lst.link.set = broken
-    lst.tick(time.monotonic(), [9])
+    assert lst.tick(time.monotonic(), [9]) is None
     lst.release()
+    assert status(lst)["listening"] is False
+    lst.link.get = broken
+    assert lst.tick(time.monotonic(), [9]) is None
+    assert status(lst)["paused"] == "unreadable"
+    lst.release()
+
+    alone = RtaListener(lambda: None, lambda: None)  # no console configured at all
+    assert alone.tick(time.monotonic(), [5]) is None
+    alone.release()
+    alone.pause(True)
+    alone.pause(False)
+    assert alone.state(time.monotonic()) == {"listening": False, "channel": None,
+                                             "paused": "offline", "resume_in_s": None}
+
+
+def test_an_unreadable_setting_is_tried_again_only_after_a_while(rig):
+    sim, client, lst = rig
+    asked = []
+
+    def no_answer(address, timeout=1.0):
+        asked.append(address)
+        return None
+
+    lst.link.get = no_answer
+    t0 = time.monotonic()
+    assert lst.tick(t0, [5]) is None
+    tried = len(asked)
+    assert tried > 0
+    assert lst.state(t0 + 1)["paused"] == "unreadable"
+    for later in (0.2, 1.0, 29.0):
+        assert lst.tick(t0 + later, [5]) is None
+    assert len(asked) == tried  # no waiting on the console every tick
+    lst.link.down = True
+    assert lst.state(t0 + 1)["paused"] == "offline"  # offline is said first
+    lst.link.down = False
+    assert lst.tick(t0 + 31, [5]) is None
+    assert len(asked) == 2 * tried
+    del lst.link.get  # the console answers again
+    assert lst.tick(t0 + 62, [5]) is None
+    assert lst.state(t0 + 62)["paused"] is None
+    assert shows(sim, 6, 1)  # and it borrows as usual
+
+
+class OneFrame:
+    """A meter feed holding one frame, and when it arrived."""
+
+    def __init__(self):
+        self.entry = None
+
+    def latest(self, group):
+        return self.entry
+
+    def frame(self, group):
+        return None if self.entry is None else self.entry[0]
+
+
+def test_a_frame_from_before_the_visit_settled_is_not_used(rig):
+    sim, client, lst = rig
+    feed = OneFrame()
+    own = RtaListener(lambda: lst.link, lambda: feed, settle_s=0.3, dwell_s=0.6)
+    feed.entry = ([-20.0] * xm.RTA_BINS, time.monotonic())  # from the channel heard before
+    end = time.monotonic() + 1.5  # longer than a whole visit
+    while time.monotonic() < end:
+        assert own.tick(time.monotonic(), [5]) is None
+        time.sleep(0.05)
+
+    def fresh(result):
+        feed.entry = ([-30.0] * xm.RTA_BINS, time.monotonic())
+        return result is not None
+
+    n, reading = run_until(own, [5], fresh)
+    assert n == 5 and max(reading) == pytest.approx(-30.0)
+    own.release()
+
+
+def test_a_spectrum_choice_while_nothing_is_borrowed_pauses_nothing(rig):
+    sim, client, lst = rig
+    lst.person_used_rta(time.monotonic())  # nothing to listen to yet
+    assert status(lst)["paused"] is None
+    assert lst.tick(time.monotonic(), []) is None  # e.g. Watch
+    lst.person_used_rta(time.monotonic())
+    assert status(lst)["paused"] is None
+    lst.pause(True)
+    assert lst.tick(time.monotonic(), [5]) is None  # would borrow, but for the button
+    lst.person_used_rta(time.monotonic())
+    lst.pause(False)
+    assert status(lst)["paused"] == "spectrum"
