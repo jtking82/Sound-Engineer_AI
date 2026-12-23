@@ -109,6 +109,46 @@ def test_playback_does_not_erase_a_saved_kind(tmp_path):
     assert cl.helped_kind(5) == "acoustic_guitar"
 
 
+def pair(tmp_path, names, linked=(7,)):
+    cl = make(tmp_path)
+    cl.update(names, linked=set(linked), playback=set())
+    return cl
+
+
+def assert_pair_unconfirmed(cl):
+    assert not cl.entry_for(7).confirmed and cl.needs_setup
+    assert cl.helped_kind(7) == cl.helped_kind(8) == LEAVE_ALONE
+
+
+def test_linking_after_confirmation_needs_a_new_one(tmp_path):
+    cl = pair(tmp_path, {7: "Acoustic", 8: "Pastor"}, linked=())
+    cl.confirm({7: "acoustic_guitar"})
+    assert cl.update({7: "Acoustic", 8: "Pastor"}, linked={7}, playback=set())
+    assert_pair_unconfirmed(cl)
+
+
+def test_renaming_the_even_half_drops_the_pair(tmp_path):
+    cl = pair(tmp_path, {7: "Keys L", 8: "Keys R"})
+    cl.confirm({7: "acoustic_guitar"})
+    assert cl.update({7: "Keys L", 8: "Pastor"}, linked={7}, playback=set())
+    assert_pair_unconfirmed(cl)
+
+
+def test_confirmed_pair_reloads(tmp_path):
+    pair(tmp_path, {7: "Keys L", 8: "Keys R"}).confirm({7: "acoustic_guitar"})
+    assert json.loads((tmp_path / "channels.json").read_text())["channels"]["7"] == {
+        "name": "Keys L", "partner_name": "Keys R", "kind": "acoustic_guitar"}
+    again = pair(tmp_path, {7: "Keys L", 8: "Keys R"})
+    assert again.helped_kind(7) == again.helped_kind(8) == "acoustic_guitar"
+    assert not again.needs_setup
+
+
+def test_pair_record_does_not_confirm_a_single_channel(tmp_path):
+    pair(tmp_path, {7: "Keys L", 8: "Keys R"}).confirm({7: "acoustic_guitar"})
+    cl = pair(tmp_path, {7: "Keys L", 8: "Keys R"}, linked=())
+    assert not cl.entry_for(7).confirmed and cl.helped_kind(7) == LEAVE_ALONE
+
+
 @pytest.mark.parametrize("content", [
     "{nope", "[]", '{"version": 1, "channels": []}',
     '{"version": 1, "channels": {"5": "x"}}',

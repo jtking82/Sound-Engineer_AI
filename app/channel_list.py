@@ -42,6 +42,7 @@ class ChannelList:
         self.instruments = instruments
         self._saved = self._load()
         self._entries: dict[int, ChannelEntry] = {}
+        self._names: dict[int, str] = {}
 
     def update(self, names: dict[int, str], linked: set[int],
                playback: set[int]) -> bool:
@@ -58,14 +59,19 @@ class ChannelList:
             is_playback = n in playback or partner in playback
             guessed = guess_instrument(name, self.instruments)
             saved = self._saved.get(str(n))
-            confirmed = saved is not None and saved["name"] == name
+            record = _record(name, None if partner is None
+                             else names.get(partner, ""))
+            # Every name must match, and a pair's record never fits a single
+            # channel (nor the other way round).
+            confirmed = saved is not None and record == {
+                k: v for k, v in saved.items() if k != "kind"}
             kind = saved["kind"] if confirmed else guessed
             if is_playback:
                 kind, confirmed = LEAVE_ALONE, True
             entries[n] = ChannelEntry(n, name, kind, guessed, confirmed,
                                       is_playback, partner)
         changed = entries != self._entries
-        self._entries = entries
+        self._entries, self._names = entries, dict(names)
         return changed
 
     def entries(self) -> list[ChannelEntry]:
@@ -120,7 +126,9 @@ class ChannelList:
         for n, e in entries.items():
             # A playback channel keeps what was saved for its live input.
             if not e.playback:
-                saved[str(n)] = {"name": e.name, "kind": e.kind}
+                partner_name = (None if e.partner is None
+                                else self._names.get(e.partner, ""))
+                saved[str(n)] = {**_record(e.name, partner_name), "kind": e.kind}
         try:
             self._save(saved)
         except OSError as error:
@@ -132,7 +140,8 @@ class ChannelList:
     def _load(self) -> dict[str, dict[str, str]]:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            return {number: {"name": str(item["name"]), "kind": item["kind"]}
+            return {number: {**_record(item["name"], item.get("partner_name")),
+                             "kind": item["kind"]}
                     for number, item in data["channels"].items()
                     if item["kind"] in self.instruments}
         except FileNotFoundError:
@@ -147,3 +156,10 @@ class ChannelList:
         tmp.write_text(json.dumps({"version": 1, "channels": saved}, indent=2),
                        encoding="utf-8")
         os.replace(tmp, self.path)  # atomic, so a crash can't leave half a file
+
+
+def _record(name: str, partner_name: Optional[str]) -> dict[str, str]:
+    """The names a saved entry belongs to; ``partner_name`` only for a pair."""
+    if partner_name is None:
+        return {"name": str(name)}
+    return {"name": str(name), "partner_name": str(partner_name)}
