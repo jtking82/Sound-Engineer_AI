@@ -1,7 +1,9 @@
 """Setup options, the saved change log, the Main-muted guard, and an independent check of the scales."""
 
 import json
+import socket
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -112,3 +114,30 @@ def test_eq_gain_scale():
 @pytest.mark.parametrize("hz", [20, 100, 250, 1000, 3150, 20000])
 def test_eq_frequency_round_trip(hz):
     assert scales.eq_freq_to_hz(scales.hz_to_eq_freq(hz)) == pytest.approx(hz, rel=0.02)
+
+
+def test_practice_mode_never_touches_the_real_channel_list(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    monkeypatch.setenv("CSAI_CONFIG_DIR", str(real))
+    engines, confirmed = [], []
+
+    class Seen(Engine):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            engines.append(self)
+
+    def confirm_then_stop(_seconds):
+        engine = engines[0]
+        assert wait_for(lambda: len(engine.snapshot()["channel_help"]["channels"]) >= 31, 20)
+        rows = engine.snapshot()["channel_help"]["channels"]
+        confirmed.append(engine.confirm_channels({r["n"]: "leave_alone" for r in rows}))
+        raise KeyboardInterrupt
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr("app.engine.Engine", Seen)
+    monkeypatch.setattr(app_main, "time", SimpleNamespace(sleep=confirm_then_stop))
+    assert app_main.main(["--simulate", "--host", "127.0.0.1", "--port", str(port)]) == 0
+    assert confirmed == [(True, "")]
+    assert not (real / "channels.json").exists()

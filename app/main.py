@@ -153,10 +153,11 @@ def main(argv: list[str] | None = None) -> int:
         source = SyntheticSource(args.scenario)
         room = SimulatedRoom(console, source).start()
         cleanup += [room.stop, console.stop]
-        # Practice settings live in a throwaway folder so real settings are never touched.
+        # Practice settings and channel list live in a throwaway folder, so real ones are never touched.
         config_path = Path(tempfile.mkdtemp(prefix="church-sound-ai-")) / "settings.json"
         settings = Settings(x32_host=console.host, mode="suggest").validate()
-        engine = Engine(settings, source, x32_port=console.port, simulated=True)
+        engine = Engine(settings, source, x32_port=console.port, simulated=True,
+                        channels_file=config_path.parent / "channels.json")
     else:
         from audio.sources import MicSource
 
