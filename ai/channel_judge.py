@@ -104,6 +104,10 @@ class ChannelJudge:
             return ChannelFinding(centre, 1.0, TOO_LITTLE[centre], d)
         return None
 
+    def visits(self, n: int) -> int:
+        """How many readings of channel ``n`` are stored."""
+        return len(self._readings.get(n, ()))
+
     def forget(self, n: int) -> None:
         """Drop stored readings, after any change to that channel."""
         self._readings.pop(n, None)

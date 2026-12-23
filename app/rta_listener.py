@@ -213,6 +213,12 @@ class RtaListener:
             if current[0] in sources:
                 self._restore(client, saved)
 
+    @property
+    def borrowing(self) -> bool:
+        """Whether the console's analyser setting is the app's, or still to be put back."""
+        with self._lock:
+            return self._saved is not None or self._restore_due
+
     def state(self, now: float) -> dict:
         client = self._get_client()
         with self._lock:

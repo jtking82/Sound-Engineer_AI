@@ -22,7 +22,9 @@ from typing import Callable, Optional
 
 from ai.advisor import TOO_LITTLE, TOO_MUCH, Advisor, Suggestion, hz_text
 from ai.safety import Limits, Origin, Plan, SafetyGuard
-from app.channel_bank import ChannelBank
+from app.channel_bank import RTA_POSITION, RTA_SOURCE, ChannelBank
+from app.channel_help import ChannelHelp
+from app.channel_list import channels_path
 from app.pco_settings import PcoSettings
 from app.service_demo import demo_order
 from app.service_state import NOT_SET_UP_TEXT, ServiceState
@@ -79,6 +81,8 @@ class Engine:
         advisor_overrides: Optional[dict] = None,
         change_log: Optional[Path] = None,
         pco: Optional[PcoSettings] = None,
+        channels_file: Optional[Path] = None,
+        listener_overrides: Optional[dict] = None,
     ) -> None:
         self.settings = settings
         self._pco = pco
@@ -103,6 +107,7 @@ class Engine:
         self.client: Optional[X32Client] = None
         self.meters: Optional[MeterFeed] = None
         self.channels = ChannelBank(self)
+        self.channel_help = ChannelHelp(self, channels_file or channels_path(), listener_overrides)
 
         self._frame: Optional[LevelFrame] = None
         self._proposals: list[dict] = []
@@ -135,6 +140,7 @@ class Engine:
         for thread in self._threads:
             thread.join(timeout=2.0)
         self._threads.clear()
+        self.channel_help.listener.release()  # put the console's analyser back
         self.source.stop()
         self._close_console()
         if self._pco_client is not None:
@@ -248,6 +254,7 @@ class Engine:
             if self._polled_once:
                 try:
                     self.channels.refresh_overview()
+                    self.channel_help.refresh()
                 except Exception:
                     log.exception("channel refresh failed")
             self._stop.wait(5.0 if self._polled_once else 1.0)
@@ -305,7 +312,12 @@ class Engine:
         # The console reports every change on every channel. Only the two mixes
         # this app manages matter here; riding channel faders is normal mixing.
         mix = next((t for t in (self.main, self.stream) if address.startswith(t.base + "/")), None)
-        if mix is None or not params:
+        if mix is None:
+            if params and (address.startswith("/ch/") or address.startswith("/config/")
+                           or address in (RTA_SOURCE, RTA_POSITION)):
+                self.channel_help.on_console_change(address, params[0], self._clock())
+            return
+        if not params:
             return
         try:
             raw = float(params[0])
@@ -349,6 +361,7 @@ class Engine:
 
     def tick(self) -> None:
         now = self._clock()
+        self.channel_help.tick(now)  # without the lock: it may wait for the console
         with self._lock:
             frame = self._frame
             stale = frame is None or (time.time() - frame.timestamp) > FRAME_STALE_SECONDS
@@ -360,15 +373,21 @@ class Engine:
                 )]
             else:
                 findings = self.advisor.update(frame, now)
+            findings = findings + self.channel_help.findings(now)  # even without the room mic
             findings = [f for f in findings if self._dismissed.get(f.id, 0.0) <= now]
             self._findings = findings
             self._proposals = self._resolve_all(findings, now, stale)
 
-            if self.mode == "auto" and not stale and self._auto_allowed():
+            if self.mode == "auto":
+                main_ok = not stale and self._auto_allowed()
+                channel_ok = self._channel_auto_allowed()
                 for proposal in self._proposals:
                     plan = proposal.pop("_plan", None)
-                    if plan is not None and plan.allowed and proposal.get("_auto_ok"):
+                    if plan is None or not plan.allowed or not proposal.get("_auto_ok"):
+                        continue
+                    if channel_ok if proposal.get("_channel") else main_ok:
                         self._write(proposal, plan, Origin.AUTO, now)
+                        break  # one automatic change per tick, across Main and channels
             for proposal in self._proposals:
                 proposal.pop("_plan", None)
                 proposal.pop("_auto_ok", None)
@@ -381,6 +400,11 @@ class Engine:
             return False
         return self.advisor.analysis.signal == "ok"
 
+    def _channel_auto_allowed(self) -> bool:
+        """Channels are judged from the console's analyser, so the room mic doesn't matter."""
+        client = self.client
+        return client is not None and client.online and not self.guard.hands_off
+
     # ------------------------------------------------------------------ proposals
 
     def _resolve_all(self, findings: list[Suggestion], now: float, stale: bool) -> list[dict]:
@@ -389,7 +413,7 @@ class Engine:
         for s in findings:
             proposal = {
                 "id": s.id, "kind": s.kind, "severity": s.severity,
-                "title": s.title, "detail": s.detail,
+                "title": s.title, "detail": s.detail, "target": s.target,
                 "can_apply": False, "button": "", "note": "", "auto": False,
             }
             if s.param is not None:
@@ -399,23 +423,35 @@ class Engine:
 
     def _attach_change(self, proposal: dict, s: Suggestion, origin: Origin, now: float) -> None:
         client = self.client
+        channel = int(s.target[3:]) if s.target.startswith("ch:") else None
+        if s.param == "preset":  # a starting EQ: always a person's decision, never Auto
+            preview = self.channel_help.preview(channel)
+            proposal.update(
+                can_apply=self.mode != "monitor" and preview is not None, auto=False,
+                button="Apply starting EQ", changes=[] if preview is None else preview[1],
+            )
+            if preview is None:
+                proposal["note"] = "Can't read this channel's EQ right now."
+            return
+        target = self.main if channel is None else self.channel_help.channel_target(channel)
+        where = "on the main mix" if channel is None else f"on {target.label}"
         if s.param == "fader":
             target, kind = self.main, "fader"
             address, band = target.fader, None
             current = self._fader_db(target)
         else:
-            target, kind = self.main, "eq"
+            kind = "eq"
             band = self._band_near(target, s.centre_hz or 0)
             if band is None:
                 proposal["note"] = (
-                    f"There is no EQ band near {hz_text(s.centre_hz)} on the main mix. "
+                    f"There is no EQ band near {hz_text(s.centre_hz)} {where}. "
                     f"Set one of its bands there on the X32 and I can adjust it."
                 )
                 return
             address = target.eq_gain(band)
             current = self._eq_gain_db(target, band)
             if self._raw(target.eq_on) == 0:
-                proposal["note"] = "The EQ is switched off on the main mix, so it can't be changed."
+                proposal["note"] = f"The EQ is switched off {where}, so it can't be changed."
                 return
 
         if client is None or not client.online or current is None:
@@ -425,11 +461,12 @@ class Engine:
         plan = self.guard.plan(address, kind, current, s.delta_db, origin, now)
         label = (
             f"the main mix volume" if kind == "fader"
-            else f"{hz_text(s.centre_hz)} on the main mix"
+            else f"{hz_text(s.centre_hz)} {where}"
         )
         self._labels[address] = label
         proposal.update(
             address=address, _kind=kind, _current=current, _label=label, _centre=s.centre_hz,
+            _channel=channel,
             can_apply=plan.allowed and origin != Origin.AUTO,
             auto=origin == Origin.AUTO,
         )
@@ -452,9 +489,22 @@ class Engine:
         before_raw = self._raw(address)
         if before_raw is None or self.client is None:
             return
+        if not self.channel_help.may_write(address):
+            log.warning("Refused to write %s: that channel is left alone", address)
+            return
         new_raw = db_to_fader(plan.new_db) if kind == "fader" else db_to_eq_gain(plan.new_db)
         self.client.set(address, float(new_raw))
         self.guard.commit(address, current, before_raw, plan.new_db, now)
+        channel = proposal.get("_channel")
+        if channel is not None:
+            partner = self.channel_help.partner_of(channel)
+            if partner is not None:  # a linked pair: both channels get the same value
+                other = f"/ch/{partner:02d}" + address[len(f"/ch/{channel:02d}"):]
+                other_raw = self._raw(other)
+                if other_raw is not None:
+                    self.client.set(other, float(new_raw))
+                    self.guard.commit(other, eq_gain_to_db(other_raw), other_raw, plan.new_db, now)
+            self.channel_help.forget(channel, now)
         verb = "lowered" if plan.applied_db < 0 else "raised"
         what = f"{proposal['_label']} by {abs(plan.applied_db):g} dB (now {plan.new_db:+g} dB)"
         reason = proposal.get("title", "")
@@ -499,6 +549,7 @@ class Engine:
                     if on else "Hands off switched off.",
                     "warning" if on else "info",
                 )
+        self.channel_help.sync_hands_off()  # puts the analyser back at once (not under the lock)
 
     def apply(self, suggestion_id: str) -> tuple[bool, str]:
         with self._lock:
@@ -508,6 +559,8 @@ class Engine:
                 return False, "That suggestion is no longer current."
             if self.mode == "monitor":
                 return False, "Switch to Suggest or Auto to make changes."
+            if finding.param == "preset":
+                return self.channel_help.apply_preset(int(finding.target[3:]), now)
             proposal = {
                 "id": finding.id, "title": finding.title, "can_apply": False,
                 "button": "", "note": "",
@@ -554,10 +607,33 @@ class Engine:
             items = self.guard.take_reverts()
             if not items or self.client is None:
                 return False, "The app hasn't changed anything yet."
+            # Gains last, so no band briefly has its old gain with a new type or frequency.
+            items.sort(key=lambda item: "/eq/" in item[0] and item[0].endswith("/g"))
             for address, raw in items:
-                self.client.set(address, float(raw))
+                # Types and switches are whole numbers on the console: send them as such.
+                self.client.set(address, raw if isinstance(raw, int) else float(raw))
+            self.channel_help.forget_all()
             self._event(f"Put back {len(items)} control(s) the way they were.", "info")
             return True, ""
+
+    def confirm_channels(self, kinds: dict[int, str]) -> tuple[bool, str]:
+        """A person confirmed (or corrected) what is on each channel."""
+        with self._lock:
+            return self.channel_help.confirm(kinds)
+
+    def set_channel_listening(self, on: bool) -> tuple[bool, str]:
+        """The Pause / Resume channel listening button."""
+        with self._lock:
+            self._event("Channel listening resumed." if on else
+                        "Channel listening paused. The console's analyser is back as it was.", "info")
+        # Not under the lock: putting the analyser back may need to read the console first.
+        self.channel_help.listener.pause(not on)
+        return True, ""
+
+    def offer_fresh(self, n: int) -> tuple[bool, str]:
+        """Start fresh: offer a channel's starting EQ even though it already has EQ."""
+        with self._lock:
+            return self.channel_help.offer_fresh(n)
 
     def set_scenario(self, name: str) -> tuple[bool, str]:
         if not self.simulated or not hasattr(self.source, "set_scenario"):
@@ -620,7 +696,8 @@ class Engine:
             return {"level": "attention", "text": "Can't reach the X32"}
         if signal in ("silent", "none"):
             return {"level": "attention", "text": "No sound heard"}
-        issues = [f for f in self._findings if f.kind in ("eq", "level")]
+        # The headline is about the room; channel suggestions have their own card.
+        issues = [f for f in self._findings if f.kind in ("eq", "level") and f.target == "main"]
         if issues:
             return {"level": "attention", "text": issues[0].title}
         if not settled:  # don't call the room fine before listening long enough to know
@@ -670,4 +747,5 @@ class Engine:
                 "events": list(self._events)[:30],
                 "limits": self.guard.limits.to_dict(),
                 "scenario": getattr(self.source, "scenario", None) if self.simulated else None,
+                "channel_help": self.channel_help.snapshot(self._clock()),
             }
