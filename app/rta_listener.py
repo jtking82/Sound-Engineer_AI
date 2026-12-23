@@ -51,6 +51,8 @@ class RtaListener:
         self._sent: list[tuple[float, int]] = []  # (when, source) set during this borrow
         # (sources we may have left the console on, the setting to put back)
         self._left: Optional[tuple[set[int], tuple[int, int]]] = None
+        self._restore_due = False  # _left could not be put back yet
+        self._reading = False  # checking the console before a delayed restore
         self._lost = False  # the console dropped off while borrowing
         self._channel: Optional[int] = None  # being visited, or next in line
         self._started: Optional[float] = None  # start of the current visit
@@ -71,6 +73,12 @@ class RtaListener:
                     self._lost = True
                     self._started = None
                 return None
+            restore_due = self._restore_due
+        if restore_due:  # comes first, even while paused or with Hands off on
+            self._finish_restore(client)
+            return None
+
+        with self._lock:
             if self._blocked(now) is not None:
                 return None
             need_read = self._lost or (self._saved is None and bool(channels))
@@ -140,17 +148,19 @@ class RtaListener:
     def console_reported(self, address: str, value: int, now: float) -> None:
         """The console sent its analyser source or position."""
         with self._lock:
-            if self._saved is None or self._lost or not self._sent:
-                return
-            if address == RTA_SOURCE:
-                expected = self._sent[-1][1]
-            elif address == RTA_POSITION:
-                expected = POST_EQ
+            if self._restore_due and not self._reading:
+                left = self._left
+                ours = left[0]
+            elif self._saved is not None and not self._lost and self._sent:
+                left = ({s for _, s in self._sent}, self._saved)
+                ours = {self._sent[-1][1]}
             else:
                 return
-            if value == expected:
+            if address == RTA_SOURCE:
+                if value in ours:
+                    return
+            elif address != RTA_POSITION or value == POST_EQ:
                 return
-            left = ({s for _, s in self._sent}, self._saved)
             self._person(now)
             if address == RTA_POSITION:  # the source is still the one we borrowed
                 self._left = left
@@ -158,33 +168,49 @@ class RtaListener:
     # ------------------------------------------------------------------ release
 
     def release(self, restore: bool = True) -> None:
-        """Stop borrowing and, unless told not to, put the console's setting back."""
+        """Stop borrowing and, unless told not to, put the console's setting back.
+
+        If the console cannot be reached the restore is tried once, in case
+        this is the engine stopping, and kept for the next tick that can.
+        """
         client = self._get_client()
         with self._lock:
             self._generation += 1
             self._started = None
-            if self._saved is None:
-                return
             if not restore:
+                self._restore_due = False
                 self._forget()
                 return
             online = client is not None and client.online
-            if online and not self._lost:
-                self._restore(client, self._saved)
+            if self._saved is not None:
+                if online and not self._lost:
+                    self._restore(client, self._saved)
+                    return
+                # Also remembered so a borrowed channel is never saved as the setting.
+                self._left = ({s for _, s in self._sent}, self._saved)
+                self._restore_due = True
+                self._forget()
+            if not self._restore_due:
                 return
-            # Remembered so that a borrowed channel is never later saved as the setting.
-            self._left = ({s for _, s in self._sent}, self._saved)
-            self._forget()
             if not online:
-                log.warning("Cannot reach the console to put its analyser back")
+                log.warning("Cannot reach the console to put its analyser back yet")
+                if client is not None:
+                    self._write_setting(client, self._left[1])
                 return
-        # Back after a drop: only restore if the console is still where we left it.
+        self._finish_restore(client)
+
+    def _finish_restore(self, client: X32Client) -> None:
+        """Back after a drop: restore only if the console is still where we left it."""
+        with self._lock:
+            self._reading = True
         current = self._read(client)
         with self._lock:
-            # _left is gone if a person chose a spectrum, or a tick took over, meanwhile.
-            if current is None or self._left is None:
+            self._reading = False
+            # Not due any more if a person chose a spectrum meanwhile.
+            if current is None or not self._restore_due:
                 return
             sources, saved = self._left
+            self._restore_due = False
             self._left = None
             if current[0] in sources:
                 self._restore(client, saved)
@@ -221,6 +247,7 @@ class RtaListener:
         self._generation += 1
         self._forget()
         self._left = None
+        self._restore_due = False
         self._hold_until = now + self.resume_after_s
 
     def _forget(self) -> None:
@@ -244,6 +271,7 @@ class RtaListener:
                 source, position = self._left[1]
                 current = (source, position if current[1] == POST_EQ else current[1])
             self._left = None
+            self._restore_due = False
             self._saved = current
             self._sent = []
 
@@ -257,9 +285,12 @@ class RtaListener:
         self._write(client, RTA_SOURCE, source)
 
     def _restore(self, client: X32Client, saved: tuple[int, int]) -> None:
+        self._write_setting(client, saved)
+        self._forget()
+
+    def _write_setting(self, client: X32Client, saved: tuple[int, int]) -> None:
         self._write(client, RTA_SOURCE, saved[0])
         self._write(client, RTA_POSITION, saved[1])
-        self._forget()
 
     # ------------------------------------------------------------------ console
 

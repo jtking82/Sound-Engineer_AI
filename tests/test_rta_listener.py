@@ -21,6 +21,10 @@ class Link:
     def online(self):
         return not self.down and self.client.online
 
+    def set(self, address, value):
+        if not self.down:  # nothing gets through a dead network
+            self.client.set(address, value)
+
     def __getattr__(self, name):
         return getattr(self.client, name)
 
@@ -274,6 +278,54 @@ def test_released_while_offline_is_not_saved_as_the_setting(rig):
     borrow(lst, 5)
     lst.release()
     assert shows(sim, 72, 1)
+
+
+def release_offline(lst, how=lambda lst: lst.release()):
+    borrow(lst, 5)
+    lst.link.down = True
+    how(lst)
+    lst.link.down = False
+
+
+@pytest.mark.parametrize("how", [
+    lambda lst: lst.release(),
+    lambda lst: lst.pause(True),
+    lambda lst: lst.hands_off(True),
+], ids=["release", "pause", "hands_off"])
+def test_restore_waits_for_the_console_to_come_back(rig, how):
+    sim, client, lst = rig
+    release_offline(lst, how)
+    assert sim.state[RTA_SOURCE] == 6
+    assert lst.tick(time.monotonic(), [5]) is None
+    assert shows(sim, 72, 1)
+    writes = len(sim.received)
+    lst.release()
+    assert client.get("/info") is not None
+    assert len(sim.received) == writes  # nothing left pending
+
+
+@pytest.mark.parametrize("how", [
+    lambda sim, lst: lst.person_used_rta(time.monotonic()),
+    lambda sim, lst: sim.set_local(RTA_SOURCE, 50),
+], ids=["mixer_page", "console"])
+def test_a_person_cancels_the_pending_restore(rig, how):
+    sim, client, lst = rig
+    release_offline(lst)
+    how(sim, lst)
+    assert wait_for(lambda: status(lst)["paused"] == "spectrum")
+    before = console(sim)
+    assert lst.tick(time.monotonic(), [5]) is None
+    assert client.get("/info") is not None
+    assert console(sim) == before
+
+
+def test_pending_restore_leaves_a_setting_changed_while_offline(rig):
+    sim, client, lst = rig
+    release_offline(lst)
+    sim.state[RTA_SOURCE] = 40
+    assert lst.tick(time.monotonic(), [5]) is None
+    assert status(lst)["paused"] is None  # not mistaken for a person just now
+    assert console(sim) == (40, 1)
 
 
 def test_borrows_nothing_if_the_setting_cannot_be_read(rig):
