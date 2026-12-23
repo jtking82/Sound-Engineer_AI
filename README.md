@@ -69,7 +69,7 @@ The assistant can also help with the EQ on each instrument and vocal channel.
 
 **Starting EQ.** A channel with no EQ yet can be offered a gentle starting EQ for its instrument. Someone has to approve it, even in Auto. A channel that already has EQ is only offered one if you tap **Start fresh**, which shows before and after first.
 
-**Listening.** The console's own analyser (RTA) looks at one channel at a time, and the assistant suggests small changes, usually cuts, when a channel sounds off for its instrument. Watch, Suggest, Auto and **Hands off** work as they do for Main, and Auto never boosts. **Put everything back** restores channels too, including any starting EQ. If someone changes a channel's EQ by hand, the assistant holds off on that channel for a minute and starts from the new setting. This does not need the room microphone.
+**Listening.** The console's own analyser (RTA) looks at one channel at a time, and the assistant suggests small changes, usually cuts, when a channel sounds off for its instrument. There is one mode for Main and channels: Watch, Suggest or Auto, and **Hands off** stops both. Auto never boosts. **Put everything back** restores channels too, including any starting EQ. If someone changes a channel's EQ by hand, the assistant holds off on that channel for a minute and starts from the new setting. This does not need the room microphone.
 
 **Using the analyser yourself.** While the assistant listens, the RTA on the console follows it. Tap **Pause channel listening** to get your setting back straight away. Choosing a spectrum on the Mixer page pauses listening too, and it starts again a few minutes later.
 
