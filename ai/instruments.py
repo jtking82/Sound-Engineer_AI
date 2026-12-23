@@ -39,6 +39,7 @@ class Instrument:
     judge_from_hz: int
     judge_to_hz: int
     target_db: dict[int, float]  # relative levels; only the shape matters
+    phrases: tuple[str, ...] = ()  # words that must appear together, in order
 
 
 def load_instruments(path: Optional[Path] = None) -> dict[str, Instrument]:
@@ -80,6 +81,7 @@ def _instrument(entry: dict) -> Instrument:
 
     return Instrument(
         id=entry["id"], label=entry["label"], keywords=tuple(entry["keywords"]),
+        phrases=tuple(entry.get("phrases", ())),
         lowcut_hz=lowcut, bands=bands, judge_from_hz=low, judge_to_hz=high,
         target_db=dict(sorted(target.items())))
 
@@ -91,12 +93,27 @@ def _require(ok: bool, problem: str) -> None:
 
 def guess_instrument(name: str, instruments: dict[str, Instrument]) -> str:
     """Best guess from a channel name. A person still has to confirm it."""
-    tokens = re.findall(r"[a-z]+", name.lower())
+    tokens = _words(name)
     # Leave alone wins over everything: "Vox Trk" is a track, not a singer.
-    ordered = sorted(instruments.values(), key=lambda i: i.id != LEAVE_ALONE)
-    for instrument in ordered:
-        for keyword in instrument.keywords:
-            if any(t == keyword or (len(keyword) >= 4 and t.startswith(keyword))
-                   for t in tokens):
+    leave = instruments[LEAVE_ALONE]
+    if _has_keyword(tokens, leave):
+        return leave.id
+    # Phrases next: "Lead Gtr" is a guitar, although "lead" means a singer.
+    for instrument in instruments.values():
+        for phrase in instrument.phrases:
+            words = _words(phrase)
+            if any(tokens[i:i + len(words)] == words for i in range(len(tokens))):
                 return instrument.id
+    for instrument in instruments.values():
+        if _has_keyword(tokens, instrument):
+            return instrument.id
     return LEAVE_ALONE
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z]+", text.lower())
+
+
+def _has_keyword(tokens: list[str], instrument: Instrument) -> bool:
+    return any(t == keyword or (len(keyword) >= 4 and t.startswith(keyword))
+               for keyword in instrument.keywords for t in tokens)

@@ -16,6 +16,10 @@ NAMES = [
     ("Tom 1", "toms"), ("OH L", "overheads"), ("Lav 1", "speaking"),
     ("Hi-hat", "leave_alone"), ("Playback L", "leave_alone"), ("Click", "leave_alone"),
     ("Vox Trk", "leave_alone"), ("", "leave_alone"), ("Guest", "leave_alone"),
+    ("Lead Gtr", "electric_guitar"), ("Lead Gtr Vox", "electric_guitar"),
+    ("Lead Guitar", "electric_guitar"), ("Ld Gtr", "electric_guitar"),
+    ("Bass Drum", "kick"), ("Bass Voc", "backing_vocal"), ("Bass Vox", "backing_vocal"),
+    ("Bass Vocal", "backing_vocal"), ("Bass Drum Trk", "leave_alone"),
 ]
 
 
@@ -26,6 +30,8 @@ def test_guess_from_name(name, kind):
 
 @pytest.mark.parametrize("name,kind", [
     ("Lead Vox", "lead_vocal"), ("Bass Gtr", "bass"), ("BASS", "bass"),
+    ("Drum Bass", "bass"),         # a phrase's words must be in order
+    ("Lead Vox Gtr", "lead_vocal"),  # and next to each other
     ("Agnes", "leave_alone"),  # short keywords never match the start of a word
     ("Keyboard", "keys"),      # keywords of 4+ letters do
 ])

@@ -15,6 +15,7 @@
     {
       "id": "backing_vocal", "label": "Backing vocal",
       "keywords": ["vocal", "vox", "bgv", "bv", "backing", "choir", "singer"],
+      "phrases": ["bass voc", "bass vox", "bass vocal"],
       "lowcut_hz": 120,
       "bands": [
         {"band": 2, "type": 2, "hz": 300, "gain_db": -2, "q": 1.2},
@@ -48,6 +49,7 @@
     {
       "id": "electric_guitar", "label": "Electric guitar",
       "keywords": ["electric", "elec", "egtr", "eg"],
+      "phrases": ["lead gtr", "lead guitar", "ld gtr"],
       "lowcut_hz": 90,
       "bands": [
         {"band": 2, "type": 2, "hz": 300, "gain_db": -2, "q": 1.0},
@@ -79,6 +81,7 @@
     {
       "id": "kick", "label": "Kick",
       "keywords": ["kick"],
+      "phrases": ["bass drum"],
       "lowcut_hz": 30,
       "bands": [
         {"band": 2, "type": 2, "hz": 350, "gain_db": -3, "q": 1.4},
