@@ -10,7 +10,7 @@ The long-term goal is to capture sound in the sanctuary, analyze audio character
 
 The app runs on a computer in the booth (Linux, Mac or Windows) and serves a web page. Open that page on an iPad or any other browser on the church network. It has two parts:
 
-- **Dashboard.** Listens to the room microphone, shows whether the room sounds balanced, and works in three modes: *Watch* (only shows what it hears), *Suggest* (you tap to apply each change) and *Auto* (small changes inside strict limits, only on the main and stream mixes).
+- **Dashboard.** Listens to the room microphone, shows whether the room sounds balanced, and works in three modes: *Watch* (only shows what it hears), *Suggest* (you tap to apply each change) and *Auto* (small changes inside strict limits: the main and stream mixes, and [channel EQ](#channel-eq)).
 - **Mixer.** Shows the console's channels live: names, faders, mute, meters, preamp gain, EQ and compressor, plus a spectrum like the console's own. Everything can be changed from the page, and the X32 iPad app and the console itself keep working at the same time.
 
 ## Goals
@@ -60,6 +60,22 @@ pip install -r requirements-dev.txt && python -m pytest    # run the tests
 All of these can also be changed in Settings on the page. On Linux the microphone needs PortAudio: `sudo apt install libportaudio2`.
 
 Everything the app does is also written, one line per event, to `logs/changes.jsonl` while it runs.
+
+## Channel EQ
+
+The assistant can also help with the EQ on each instrument and vocal channel.
+
+**First time: confirm the channel list.** The assistant reads the channel names from the X32 and guesses what each one is (lead vocal, kick, bass and so on). Check the guesses in **Channel setup**, correct any that are wrong and tap **Confirm**. It needs the PIN if one is set. The list is saved on the booth computer. If a channel is renamed on the console, it is left alone until someone confirms it again. Channels that come from the playback computer (the USB card) are always left alone.
+
+**Starting EQ.** A channel with no EQ yet can be offered a gentle starting EQ for its instrument. Someone has to approve it, even in Auto. A channel that already has EQ is only offered one if you tap **Start fresh**, which shows before and after first.
+
+**Listening.** The console's own analyser (RTA) looks at one channel at a time, and the assistant suggests small changes, usually cuts, when a channel sounds off for its instrument. There is one mode for Main and channels: Watch, Suggest or Auto, and **Hands off** stops both. Auto never boosts. **Put everything back** restores channels too, including any starting EQ. If someone changes a channel's EQ by hand, the assistant holds off on that channel for a minute and starts from the new setting. This does not need the room microphone.
+
+**Using the analyser yourself.** While the assistant listens, the RTA on the console follows it. Tap **Pause channel listening** to get your setting back straight away. Choosing a spectrum on the Mixer page pauses listening too, and it starts again a few minutes later.
+
+**Never touched:** preamp gain, phantom power, faders, mutes, pan, routing, sends, dynamics, and any channel that is set to Leave alone, comes from playback or is not confirmed.
+
+**Not yet verified on the real board.** This has only been tested against the simulated console. Before relying on it, work through the site visit checklist in the [startup guide](docs/Sound-Assistant-Startup-Guide.pdf).
 
 ## Order of service from Planning Center
 
@@ -112,7 +128,7 @@ Planned architecture:
 | `app/` | Engine, web server, settings, the Mixer's channel bank, and the web page (`app/static/`) |
 | `audio/` | Microphone capture, octave-band analysis, synthetic rooms for testing |
 | `mixer/` | X32 OSC client, value conversions, channel and meter decoding, and a simulated console |
-| `ai/` | The advisor (what to change) and the safety guard (what it may change) |
+| `ai/` | The advisor and channel EQ rules (what to change) and the safety guard (what it may change) |
 | `tests/` | Automated tests, all run against the simulated console |
 | `docs/` | Development notes and project documentation |
 
@@ -168,8 +184,8 @@ Sound-Engineer_AI/
 
 1. **Nothing happens by surprise.** Watch only listens. Suggest changes only what you tap. Auto is never remembered between sessions: the app always starts in Suggest.
 2. **Hard limits.** Automatic steps are 1 dB. Automatic EQ cuts are limited to 4 dB and boosts to 2 dB. Automatic volume changes are limited to 6 dB down and 2 dB up. Faders can never be raised above +5 dB from the page. At most 12 automatic changes in 10 minutes.
-3. **People win.** Touching any control on the main or stream mix pauses automatic changes to that mix for a minute. Auto also does nothing while Main is muted. **Hands off** stops every change, from every screen, at once.
-4. **Critical controls are fenced.** Preamp gain is locked until someone unlocks it (it needs the PIN if one is set), moves only in 1 to 3 dB steps, never more than 12 dB from where it started, and locks again after 5 minutes. Phantom power and routing are not offered at all. Inputs routed from a card or USB get no gain control.
+3. **People win.** Touching any control on the main or stream mix, or a channel's EQ, pauses automatic changes to that mix or channel for a minute. Auto also does nothing while Main is muted. **Hands off** stops every change, from every screen, at once.
+4. **Critical controls are fenced.** Preamp gain is locked until someone unlocks it (it needs the PIN if one is set), moves only in 1 to 3 dB steps, never more than 12 dB from where it started, and locks again after 5 minutes. Phantom power and routing are not offered at all. Channel EQ help never changes preamp gain. Inputs routed from a card or USB get no gain control.
 5. **Everything is logged** in plain words, and automatic changes can be undone in one tap.
 6. **Test outside live services.** Everything is developed against a simulated console. See the limitations below before using it on a real one.
 7. **Document limitations.** Uncalibrated microphones and synthetic signals must not be represented as professional acoustic measurements.
@@ -181,6 +197,7 @@ This project is experimental. **The X32 side has only been tested against a simu
 Things most likely to need adjusting on real hardware:
 
 - **Spectrum feed.** The layout of the console's RTA data (`/meters/15`) is taken from documentation that its own authors flag as unverified. It is also not confirmed whether the console sends it while the RTA screen is closed, or whether it follows the source chosen in `/-prefs/rta/source`. The Mixer page says when it is still waiting.
+- **Channel EQ.** The RTA source numbering and band centres, the low cut scale, and whether channel EQ changes what performers hear in the P16 monitors all need checking on the real desk.
 - **Meter request format.** The documentation shows several forms of the `/meters` request. The app tries each in turn until the console answers.
 - **Compressor gain reduction.** The scale of the console's gain-reduction meter is not documented. The app assumes a linear gain where 1.0 means no reduction.
 - **EQ Q scale** and the **channel to preamp mapping** (local inputs, AES50 stage boxes) are derived from the documentation, not from a real desk.

@@ -10,7 +10,7 @@ pre { background: #eef1f4; padding: 8pt 10pt; border-radius: 4pt; margin: 6pt 0;
 table { border-collapse: collapse; width: 100%; margin: 6pt 0; } td, th { border: 1pt solid #cfd6de; padding: 5pt 7pt; vertical-align: top; text-align: left; }
 th { background: #eef1f4; } .order { display: flex; gap: 10pt; margin: 10pt 0; } .order div { flex: 1; border: 1.5pt solid #161c23; border-radius: 6pt; padding: 8pt; }
 .order b { display: block; font-size: 12pt; margin-bottom: 2pt; } .note { background: #fff4d6; border-left: 4pt solid #c58a00; padding: 6pt 9pt; margin: 8pt 0; }
-.break { page-break-before: always; } li { margin: 2pt 0; } tr { page-break-inside: avoid; }
+.break { page-break-before: always; } li { margin: 2pt 0; } tr { page-break-inside: avoid; } h2, h3 { break-after: avoid; } .keep { break-inside: avoid; }
 </style></head><body>
 
 <h1>Sound booth</h1>
@@ -48,9 +48,9 @@ th { background: #eef1f4; } .order { display: flex; gap: 10pt; margin: 10pt 0; }
 git clone https://github.com/jtking82/Sound-Engineer_AI.git</pre>
 <h3>4. Go into the folder and pick the current version</h3>
 <pre>cd ~/Sound-Engineer_AI
-git checkout feature/live-dashboard
+git checkout main
 git pull</pre>
-<p>The app currently lives on the branch <code>feature/live-dashboard</code>. Once it is merged into the main version this checkout line is not needed.</p>
+<p>The app lives on the <code>main</code> branch.</p>
 <h3>5. Run the setup script</h3>
 <pre>./setup.sh</pre>
 <p>It installs what the app needs (it may ask for the computer's password; nothing shows on screen as you type it), then asks four questions. Press Enter to skip any of them. Everything can be changed later in <b>Settings</b> on the page.</p>
@@ -85,10 +85,22 @@ git pull</pre>
 <table><tr><th>Mode</th><th>What happens</th></tr>
 <tr><td>Watch</td><td>Only listens and shows what it hears. Never changes the board.</td></tr>
 <tr><td>Suggest</td><td>Shows suggested changes. Nothing changes until someone taps the button.</td></tr>
-<tr><td>Auto</td><td>Makes small changes to the Main and stream mixes by itself, inside strict limits. Asks you to confirm before it turns on. Touching any control on those mixes pauses it for a minute.</td></tr>
+<tr><td>Auto</td><td>Makes small changes to the Main and stream mixes and to channel EQ by itself, inside strict limits. Asks you to confirm before it turns on. Touching a control it looks after pauses it there for a minute.</td></tr>
 <tr><td>Hands off</td><td>The red button. Stops every change from every screen, immediately.</td></tr></table>
 <p>If a PIN was set, the iPad asks for it the first time you change something.</p>
 <div class="note"><b>Preamp gain</b> on the Mixer is locked so it cannot be changed by accident. Tap <b>Unlock gain</b> to use it. It moves in small steps and locks again after 5 minutes.</div>
+
+<h3>First time: confirm the channel list</h3>
+<p>Do this once, with the board on and the app running. On the Dashboard, <b>Channel setup</b> opens by itself (or tap <b>Set up channels</b>). Check the instrument guessed for each channel, correct any that are wrong, choose <b>Leave alone</b> for anything the app should not touch, and tap <b>Confirm</b>. Channels from the playback computer are always left alone. If a channel is renamed on the board, confirm it again.</p>
+<h3>Channel EQ help</h3>
+<p>The app listens to one channel at a time using the board's own analyser, and suggests small EQ changes. It works without the room microphone.</p>
+<table><tr><th>Button</th><th>What it does</th></tr>
+<tr><td>Apply starting EQ</td><td>Sets a gentle starting EQ on a channel that has none. It always waits for your tap, even in Auto.</td></tr>
+<tr><td>Start fresh</td><td>For a channel that already has EQ. Shows before and after; nothing changes until you approve it.</td></tr>
+<tr><td>Pause channel listening</td><td>Gives the analyser on the board back to you. Tap <b>Resume channel listening</b> to carry on.</td></tr>
+<tr><td>Put everything back</td><td>Undoes what the app changed, on channels as well as Main.</td></tr></table>
+<p>It never touches preamp gain, phantom power, faders, mutes, routing, sends or dynamics.</p>
+<div class="note"><b>Not yet tried on our board.</b> Until the site visit checklist (Part F) is done, leave the app in Suggest (the one mode covers Main and channels), and check each change on the board.</div>
 
 <h2>Part C. Shutting down (reverse order)</h2>
 <p><b>1. iPad:</b> tap Hands off. <b>2. Booth computer:</b> click in the Terminal window and press Ctrl + C, then close it. <b>3. X32:</b> turn the board off as you normally would.</p>
@@ -101,7 +113,7 @@ git pull
 ./setup.sh</pre>
 <p>Press Enter at each question to keep your saved answers.</p>
 
-<h2>Part E. If something goes wrong</h2>
+<h2 class="break">Part E. If something goes wrong</h2>
 <table><tr><th>What you see</th><th>What to do</th></tr>
 <tr><td><i>No such file or directory</i> or <i>command not found</i> when typing ./start.sh</td><td>You are not in the project folder. Type <code>cd ~/Sound-Engineer_AI</code> first.</td></tr>
 <tr><td><i>Permission denied</i> for ./start.sh</td><td>Type <code>chmod +x setup.sh start.sh</code> once, then try again.</td></tr>
@@ -114,5 +126,15 @@ git pull
 <tr><td>The Mixer says it is waiting for the spectrum</td><td>Some consoles only send the spectrum while their RTA screen is turned on. Turn it on at the board, and tell whoever looks after the app if it still does not appear.</td></tr>
 <tr><td><i>Enter the PIN to do that</i></td><td>Ask whoever ran the setup for the PIN. To change it, run <code>./setup.sh</code>.</td></tr>
 <tr><td>Anything else</td><td>Tap Hands off and mix as normal. The board and X32-Mix always work without the app.</td></tr></table>
+<div class="keep"><h2>Part F. Site visit checklist</h2>
+<p>For whoever looks after the app. Do this once on the real board, with the new microphone, outside a service.</p>
+<table><tr><th>Check</th><th>How</th></tr>
+<tr><td>RTA source numbering</td><td>When the app says it is listening to channel 5, the analyser on the board shows channel 5.</td></tr>
+<tr><td>RTA band centres</td><td>Play a test tone into a channel and check which band peaks.</td></tr>
+<tr><td>Low cut scaling</td><td>Apply a starting EQ and check the low cut frequency on the board matches the one the app showed.</td></tr>
+<tr><td>P16 tap point</td><td>Find out whether the P16 monitors are fed before or after channel EQ. If after, EQ changes also change what performers hear. Write down the answer.</td></tr>
+<tr><td>Playback channels</td><td>The channels the app marks as playback are the ones coming from the USB card.</td></tr>
+<tr><td>Channel names and guesses</td><td>The names are right and the guessed instrument list makes sense.</td></tr></table></div>
+
 <div class="note"><b>Remember:</b> the app is an extra pair of ears, not a replacement for the sound operator. If you are unsure, tap Hands off.</div>
 </body></html>
