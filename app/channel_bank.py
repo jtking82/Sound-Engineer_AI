@@ -113,7 +113,11 @@ class ChannelBank:
         for address in addresses:
             if self.engine._stop.is_set():
                 return
-            if client.get(address, timeout=0.3) is None and not client.online:
+            try:
+                reply = client.get(address, timeout=0.3)
+            except (OSError, RuntimeError):  # network down, or the client was closed
+                return
+            if reply is None and not client.online:
                 return  # the console isn't answering; don't wait on every address
 
     # ------------------------------------------------------------------ reading
@@ -158,7 +162,7 @@ class ChannelBank:
                     self._fetching.discard(n)
                     self._detail_fetched[n] = time.monotonic()
 
-        threading.Thread(target=work, daemon=True).start()
+        self.engine.spawn(work)
 
     def _routing(self) -> dict[int, int]:
         routing = {}
@@ -304,20 +308,23 @@ class ChannelBank:
         except xc.ParamError as error:
             return False, str(error)
         address = base + tail
-        self.client.set(address, osc_value)
-
-        if target in ("main", "stream") and param == "fader":
-            now = self._clock()
-            eng.guard.manual_override(address, fader_to_db(osc_value), osc_value, now)
         if target == "channel" and (param == "eq_on" or param.startswith("eq")):
-            # A person's EQ change here is a hand change, like one on the board.
+            # A person's EQ change here is a hand change, like one on the board. The
+            # channel (and its partner) is held first, so Auto can't move it meanwhile.
             now = self._clock()
             with eng._lock:
+                eng.channel_help.hand_change(n, now)
+                self.client.set(address, osc_value)
                 if tail.endswith("/g"):
                     eng.guard.manual_override(address, eq_gain_to_db(osc_value), osc_value, now)
                 else:
                     eng.guard.manual_setting(address, osc_value, now)
-                eng.channel_help.hand_change(n, now)
+        else:
+            self.client.set(address, osc_value)
+
+        if target in ("main", "stream") and param == "fader":
+            now = self._clock()
+            eng.guard.manual_override(address, fader_to_db(osc_value), osc_value, now)
         if param == "mute":
             name = (self.client.cached(f"{base}/config/name") or ("",))[0] if target == "channel" else ""
             label = f"{who}" + (f" ({name})" if name else "")

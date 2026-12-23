@@ -160,8 +160,11 @@ class ChannelHelp:
         eng._findings = [f for f in eng._findings if keep(f.target)]
         eng._proposals = [p for p in eng._proposals if keep(p.get("target", "main"))]
 
-    def confirm(self, kinds: dict[int, str]) -> tuple[bool, str]:
+    def confirm(self, kinds: dict[int, str], names: dict[int, str]) -> tuple[bool, str]:
+        """Confirm the list a person checked. ``names``: the channel names they were shown."""
         with self._lock:
+            if not self._shown_is_current(names) or any(n not in names for n in kinds):
+                return False, "The channel list changed while you were choosing. Please check it again."
             before = self._helped_kinds()
             ok, message = self.channels.confirm(kinds)
             if not ok:
@@ -171,6 +174,14 @@ class ChannelHelp:
             self.engine._event("Channel list confirmed.", "info")
         self._fetch_soon(helped)
         return True, ""
+
+    def _shown_is_current(self, names: dict[int, str]) -> bool:
+        """Every row shown still has its name, and no named channel was left out."""
+        for n, name in names.items():
+            entry = self.channels.entry_for(n)
+            if entry is None or entry.n != n or entry.name != name:
+                return False
+        return all(e.n in names for e in self.channels.entries() if e.name and not e.playback)
 
     def _helped_members(self) -> list[int]:
         return [m for e in self.channels.entries() if self._helped(e.n)
@@ -190,7 +201,7 @@ class ChannelHelp:
 
     def _fetch_soon(self, channels: list[int]) -> None:
         if channels:
-            threading.Thread(target=self._fetch_eq, args=(channels,), daemon=True).start()
+            self.engine.spawn(self._fetch_eq, channels)
 
     def _fetch_eq(self, channels: list[int]) -> None:
         with self._fetch_lock:

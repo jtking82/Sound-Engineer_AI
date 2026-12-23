@@ -26,14 +26,20 @@ def wait_for(condition, timeout=15.0):
 
 class Web:
     def __init__(self, tmp_path, **settings):
+        self.engine = self.server = None
         self.sim = X32Simulator().start()
-        self.engine = Engine(Settings(x32_host=self.sim.host, **settings), SyntheticSource("balanced"),
-                             x32_port=self.sim.port, simulated=True)
-        self.engine.start()
-        self.server = DashboardServer(self.engine, host="127.0.0.1", port=0, config_path=tmp_path / "s.json")
-        self.server.start()
-        self.base = f"http://127.0.0.1:{self.server.port}"
-        assert wait_for(lambda: self.engine.channels.overview()[8]["name"] == "Kick")
+        try:  # a rig that fails to start must not leave its threads running
+            self.engine = Engine(Settings(x32_host=self.sim.host, **settings), SyntheticSource("balanced"),
+                                 x32_port=self.sim.port, simulated=True)
+            self.engine.start()
+            self.server = DashboardServer(self.engine, host="127.0.0.1", port=0,
+                                          config_path=tmp_path / "s.json")
+            self.server.start()
+            self.base = f"http://127.0.0.1:{self.server.port}"
+            assert wait_for(lambda: self.engine.channels.overview()[8]["name"] == "Kick")
+        except BaseException:
+            self.close()
+            raise
 
     def get(self, path):
         with urllib.request.urlopen(self.base + path) as r:
@@ -51,8 +57,10 @@ class Web:
             return e.code, json.loads(e.read())
 
     def close(self):
-        self.server.stop()
-        self.engine.stop()
+        if self.server is not None:
+            self.server.stop()
+        if self.engine is not None:
+            self.engine.stop()
         self.sim.stop()
 
 

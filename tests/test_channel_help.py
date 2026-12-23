@@ -31,18 +31,23 @@ def wait_for(condition, timeout=20.0, step=0.05):
 class Rig:
     def __init__(self, path, mode="monitor", stepped=False):
         # Channels 17-24 are playback. A stepped console keeps frequency and Q in its own steps.
+        self.engine = None
         self.sim = X32Simulator(routing=(0, 1, 18, 3), stepped=stepped).start()
-        self.engine = Engine(
-            Settings(x32_host=self.sim.host, mode="suggest" if mode == "auto" else mode,
-                     min_interval_s=1.0),
-            SyntheticSource("balanced"), x32_port=self.sim.port, simulated=True,
-            channels_file=path, listener_overrides=LISTEN_FAST,
-        )
-        self.engine.start()
-        if mode == "auto":
-            assert self.engine.set_mode("auto")[0]
-        assert wait_for(lambda: self.engine.snapshot()["console"]["online"])
-        assert wait_for(lambda: len(self.snap()["channel_help"]["channels"]) == 31)  # 7-8 are one
+        try:  # a rig that fails to start must not leave its threads running
+            self.engine = Engine(
+                Settings(x32_host=self.sim.host, mode="suggest" if mode == "auto" else mode,
+                         min_interval_s=1.0),
+                SyntheticSource("balanced"), x32_port=self.sim.port, simulated=True,
+                channels_file=path, listener_overrides=LISTEN_FAST,
+            )
+            self.engine.start()
+            if mode == "auto":
+                assert self.engine.set_mode("auto")[0]
+            assert wait_for(lambda: self.engine.snapshot()["console"]["online"])
+            assert wait_for(lambda: len(self.snap()["channel_help"]["channels"]) == 31)  # 7-8 are one
+        except BaseException:
+            self.close()
+            raise
 
     def snap(self):
         return self.engine.snapshot()
@@ -57,7 +62,8 @@ class Rig:
         """Confirm the list: the given kinds, Leave alone for everything else."""
         rows = self.snap()["channel_help"]["channels"]
         everything = {r["n"]: kinds.get(r["n"], "leave_alone") for r in rows}
-        assert self.engine.confirm_channels(everything) == (True, "")
+        names = {r["n"]: r["name"] for r in rows}
+        assert self.engine.confirm_channels(everything, names) == (True, "")
 
     def flatten(self, n):
         """The console starts with channel n flat (no pushes, as if it always was)."""
@@ -81,7 +87,8 @@ class Rig:
         return [w for w in list(self.sim.received) if w[0].startswith(prefix)]
 
     def close(self):
-        self.engine.stop()
+        if self.engine is not None:
+            self.engine.stop()
         self.sim.stop()
 
 
@@ -405,7 +412,7 @@ def test_a_preset_is_not_offered_to_apply_under_hands_off_or_offline(make_rig, m
     assert wait_for(lambda: (rig.suggestion("preset:5") or {}).get("can_apply"))
     rig.engine.set_hands_off(True)
     assert wait_for(lambda: rig.suggestion("preset:5")["can_apply"] is False)
-    assert rig.suggestion("preset:5")["note"] == "Hands-off is on, so nothing will be changed."
+    assert rig.suggestion("preset:5")["note"] == "Hands off is on, so nothing will be changed."
     rig.engine.set_hands_off(False)
     assert wait_for(lambda: rig.suggestion("preset:5")["can_apply"] is True)
     monkeypatch.setattr(type(rig.engine.client), "online", property(lambda self: False))
@@ -428,3 +435,55 @@ def test_a_channel_not_heard_yet_is_waiting_not_listening(make_rig):
         return sorted([rows[5], rows[9]]) == ["listening", "waiting"]
 
     assert wait_for(one_listening_the_other_waiting)
+
+
+def test_put_everything_back_in_auto_does_not_redo_the_channel_cut(make_rig):
+    rig = make_rig(mode="auto")
+    rig.band_at_125(9)
+    rig.sim.channel_tone[9] = BOOMY
+    rig.confirm({9: "kick"})
+    assert wait_for(lambda: eq_gain_to_db(rig.sim.state["/ch/09/eq/1/g"]) < -0.5, timeout=30)
+    assert rig.engine.revert_all() == (True, "")
+    assert rig.snap()["mode"] == "suggest"
+    assert rig.snap()["events"][0]["text"].startswith("Put everything back done. Switched to Suggest")
+    assert wait_for(lambda: eq_gain_to_db(rig.sim.state["/ch/09/eq/1/g"]) == pytest.approx(0.0, abs=0.01))
+    count = len(rig.writes("/ch/09/eq"))
+    assert wait_for(lambda: rig.suggestion("ch9:cut125"), timeout=30)  # heard again: suggested only
+    time.sleep(1.5)  # longer than Auto needs between moves
+    assert len(rig.writes("/ch/09/eq")) == count
+
+
+def test_channel_auto_waits_while_main_is_muted(make_rig):
+    rig = make_rig(mode="auto")
+    rig.sim.set_local("/main/st/mix/on", 0)
+    rig.band_at_125(9)
+    rig.sim.channel_tone[9] = BOOMY
+    rig.confirm({9: "kick"})
+    assert wait_for(lambda: rig.suggestion("ch9:cut125"), timeout=30)
+    time.sleep(1.5)  # longer than Auto needs between moves
+    assert rig.writes("/ch/09/eq") == []
+    rig.sim.set_local("/main/st/mix/on", 1)
+    assert wait_for(lambda: eq_gain_to_db(rig.sim.state["/ch/09/eq/1/g"]) < -0.5, timeout=30)
+
+
+def test_a_spectrum_choice_in_watch_does_not_pause_listening(make_rig):
+    rig = make_rig()  # Watch: nothing is borrowed
+    rig.confirm({9: "kick"})
+    assert rig.engine.channels.set_rta_source("main") == (True, "")
+    time.sleep(TICK_SECONDS * 3)
+    assert rig.snap()["channel_help"]["listening"]["paused"] is None
+
+
+def test_a_setup_made_from_an_old_list_is_refused(make_rig):
+    rig = make_rig(mode="suggest")
+    rows = rig.snap()["channel_help"]["channels"]
+    kinds = {r["n"]: ("acoustic_guitar" if r["n"] == 5 else "leave_alone") for r in rows}
+    names = {r["n"]: r["name"] for r in rows}
+    rig.sim.set_local("/ch/05/config/name", "Guest")  # renamed while the dialog was open
+    assert wait_for(lambda: rig.row(5)["name"] == "Guest")
+    changed = "The channel list changed while you were choosing. Please check it again."
+    assert rig.engine.confirm_channels(kinds, names) == (False, changed)
+    assert rig.row(5)["confirmed"] is False and rig.snap()["channel_help"]["needs_setup"]
+    names[5] = "Guest"
+    assert rig.engine.confirm_channels(kinds, names) == (True, "")
+    assert rig.row(5)["kind"] == "acoustic_guitar" and rig.row(5)["confirmed"]

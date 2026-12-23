@@ -79,19 +79,19 @@ def _coerce(key: str, value: Any) -> Any:
         raise SettingsError(f"{label} is not a valid value.") from None
 
 
-def _channel_kinds(value: Any) -> Optional[dict[int, str]]:
+def _by_channel(value: Any) -> Optional[dict[int, str]]:
     """``{"5": "bass"}`` from the page as ``{5: "bass"}``; None if it isn't that."""
     if not isinstance(value, dict):
         return None
-    kinds = {}
-    for key, kind in value.items():
+    out = {}
+    for key, text in value.items():
         # Length first: int() refuses very long strings with an error.
         if not (len(key) <= 2 and key.isascii() and key.isdigit() and 1 <= int(key) <= 32):
             return None
-        if not isinstance(kind, str):
+        if not isinstance(text, str):
             return None
-        kinds[int(key)] = kind
-    return kinds
+        out[int(key)] = text
+    return out
 
 
 def local_addresses() -> list[str]:
@@ -215,10 +215,11 @@ class DashboardServer:
         if action == "settings":
             return self._update_settings(body)
         if action == "channel_setup":
-            kinds = _channel_kinds(body.get("kinds"))
-            if kinds is None:
+            # The names the page showed, so a list that changed meanwhile isn't confirmed.
+            kinds, names = _by_channel(body.get("kinds")), _by_channel(body.get("names"))
+            if kinds is None or names is None:
                 return False, "That channel list was not valid."
-            return e.confirm_channels(kinds)
+            return e.confirm_channels(kinds, names)
         if action == "channel_listen":
             on = body.get("on")
             if not isinstance(on, bool):

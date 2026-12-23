@@ -97,6 +97,9 @@ class Engine:
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self._helpers: list[threading.Thread] = []  # short jobs, see spawn()
+        self._helpers_lock = threading.Lock()
+        self._connecting: Optional[threading.Thread] = None
 
         self.main: MixTarget = main_target()
         self.stream: MixTarget = stream_target(settings.stream_matrix)
@@ -143,6 +146,10 @@ class Engine:
         self.channel_help.listener.release()  # put the console's analyser back
         self.source.stop()
         self._close_console()
+        with self._helpers_lock:
+            helpers, self._helpers = self._helpers, []
+        for thread in helpers:  # they give up quickly once the console is closed
+            thread.join(timeout=1.0)
         if self._pco_client is not None:
             self._pco_client.close()
             self._pco_client = None
@@ -168,13 +175,30 @@ class Engine:
         thread.start()
         self._threads.append(thread)
 
+    def spawn(self, target: Callable, *args) -> None:
+        """Run a short job (such as reading values) on its own thread; stop() waits for it."""
+        def run() -> None:
+            try:
+                target(*args)
+            except Exception:
+                log.exception("background job failed")
+
+        thread = threading.Thread(target=run, daemon=True)
+        with self._helpers_lock:
+            self._helpers = [t for t in self._helpers if t.is_alive()]
+            self._helpers.append(thread)
+        thread.start()
+
     def _close_console(self) -> None:
-        if self.meters is not None:
-            self.meters.stop()
-            self.meters = None
-        if self.client is not None:
-            self.client.close()
-            self.client = None
+        with self._lock:
+            client, feed, connecting = self.client, self.meters, self._connecting
+            self.client = self.meters = self._connecting = None
+        if client is not None:
+            client.close()  # a connect still under way gives up at once
+        if connecting is not None and connecting is not threading.current_thread():
+            connecting.join(timeout=2.0)
+        if feed is not None:  # after the connect, which may have started it
+            feed.stop()
 
     def _make_advisor(self) -> Advisor:
         s = self.settings
@@ -197,19 +221,27 @@ class Engine:
             self.settings.x32_host, self.x32_port,
             on_change=self._on_console_change, on_meter=self._on_meter,
         )
-        self.client = client
         feed = MeterFeed(client.send)
-        self.meters = feed
 
         def connect() -> None:
-            if client.connect(timeout=3.0):
-                self._event(f"Connected to the X32 at {self.settings.x32_host}.")
-            else:
-                self._event(f"Could not reach an X32 at {self.settings.x32_host}. Still trying.")
-            if self.meters is feed:  # (not replaced while we were connecting)
+            try:
+                ok = client.connect(timeout=3.0)
+            except OSError:
+                log.exception("could not open the console connection")
+                ok = False
+            with self._lock:
+                if self.client is not client:  # closed or replaced while we were connecting
+                    return
+                if ok:
+                    self._event(f"Connected to the X32 at {self.settings.x32_host}.")
+                else:
+                    self._event(f"Could not reach an X32 at {self.settings.x32_host}. Still trying.")
                 feed.start()
 
-        threading.Thread(target=connect, daemon=True).start()
+        thread = threading.Thread(target=connect, daemon=True)
+        with self._lock:
+            self.client, self.meters, self._connecting = client, feed, thread
+        thread.start()
 
     def apply_settings(self, new: Settings) -> None:
         """Take on changed settings while running."""
@@ -250,13 +282,13 @@ class Engine:
 
     def _poll_loop(self) -> None:
         while not self._stop.is_set():
-            self._refresh_console()
-            if self._polled_once:
-                try:
+            try:
+                self._refresh_console()
+                if self._polled_once:
                     self.channels.refresh_overview()
                     self.channel_help.refresh()
-                except Exception:
-                    log.exception("channel refresh failed")
+            except Exception:
+                log.exception("console refresh failed")
             self._stop.wait(5.0 if self._polled_once else 1.0)
 
     def _refresh_console(self) -> None:
@@ -392,7 +424,12 @@ class Engine:
                     if plan is None or not plan.allowed or not proposal.get("_auto_ok"):
                         continue
                     if channel_ok if proposal.get("_channel") else main_ok:
-                        self._write(proposal, plan, Origin.AUTO, now)
+                        try:
+                            self._write(proposal, plan, Origin.AUTO, now)
+                        except Exception:  # one channel's trouble must not stop the tick
+                            if proposal.get("_channel") is None:
+                                raise
+                            log.exception("automatic change to %s failed", proposal.get("id"))
                         break  # one automatic change per tick, across Main and channels
             for proposal in self._proposals:
                 proposal.pop("_plan", None)
@@ -407,9 +444,14 @@ class Engine:
         return self.advisor.analysis.signal == "ok"
 
     def _channel_auto_allowed(self) -> bool:
-        """Channels are judged from the console's analyser, so the room mic doesn't matter."""
+        """Channels are judged from the console's analyser, so the room mic doesn't matter.
+
+        While Main is muted nothing changes by itself, on channels either (suggestions still show).
+        """
         client = self.client
-        return client is not None and client.online and not self.guard.hands_off
+        if client is None or not client.online or self.guard.hands_off:
+            return False
+        return self._raw(self.main.on) != 0
 
     # ------------------------------------------------------------------ proposals
 
@@ -423,7 +465,13 @@ class Engine:
                 "can_apply": False, "button": "", "note": "", "auto": False,
             }
             if s.param is not None:
-                self._attach_change(proposal, s, origin, now)
+                try:
+                    self._attach_change(proposal, s, origin, now)
+                except Exception:  # one channel's trouble must not stop the Main mix
+                    if not s.target.startswith("ch:"):
+                        raise
+                    log.exception("could not work out the change for %s", s.id)
+                    continue
             out.append(proposal)
         return out
 
@@ -433,7 +481,7 @@ class Engine:
         if s.param == "preset":  # a starting EQ: always a person's decision, never Auto
             preview = self.channel_help.preview(channel)
             if self.guard.hands_off:
-                problem = "Hands-off is on, so nothing will be changed."
+                problem = "Hands off is on, so nothing will be changed."
             elif client is None or not client.online:
                 problem = "Can't read the console right now, so nothing can be changed."
             else:
@@ -563,15 +611,18 @@ class Engine:
             text = f"{verb.capitalize()} {what}."
         self._event(text, origin.value)
         if origin == Origin.AUTO:
-            self._auto_times.append(now)
-            while self._auto_times and now - self._auto_times[0] > RUNAWAY_WINDOW_S:
+            self._auto_times.append((now, proposal.get("_channel") is not None))
+            while self._auto_times and now - self._auto_times[0][0] > RUNAWAY_WINDOW_S:
                 self._auto_times.popleft()
             if len(self._auto_times) >= RUNAWAY_CHANGES:
+                channels = any(channel for _, channel in self._auto_times)
                 self.mode = "suggest"
                 self._auto_times.clear()
                 self._event(
-                    "Automatic mode paused itself after many changes in a short time. "
-                    "Check the microphone and the mix, then switch it back on if all is well.",
+                    "Automatic mode paused itself after many changes in a short time. " + (
+                        "Check the mix and the channel list, then switch it back on if all is well."
+                        if channels else
+                        "Check the microphone and the mix, then switch it back on if all is well."),
                     "warning",
                 )
 
@@ -649,24 +700,35 @@ class Engine:
             return True, ""
 
     def revert_all(self) -> tuple[bool, str]:
-        """Put back everything the app changed. Allowed even in hands-off mode."""
+        """Put back everything the app changed. Allowed even with Hands off on."""
         with self._lock:
-            items = self.guard.take_reverts()
-            if not items or self.client is None:
+            client = self.client
+            if not self.guard.has_reverts() or client is None:
                 return False, "The app hasn't changed anything yet."
+            if not client.online:  # keep the record, so it can still be put back later
+                return False, "Can't reach the console, so nothing was put back."
+            items = self.guard.take_reverts()
             # Gains last, so no band briefly has its old gain with a new type or frequency.
             items.sort(key=lambda item: "/eq/" in item[0] and item[0].endswith("/g"))
             for address, raw in items:
                 # Types and switches are whole numbers on the console: send them as such.
-                self.client.set(address, raw if isinstance(raw, int) else float(raw))
+                client.set(address, raw if isinstance(raw, int) else float(raw))
             self.channel_help.forget_all()
             self._event(f"Put back {len(items)} control(s) the way they were.", "info")
+            if self.mode == "auto":  # else the next readings would make the same changes again
+                self.mode = "suggest"
+                self._auto_times.clear()
+                self._event("Put everything back done. Switched to Suggest so the app doesn't redo "
+                            "its changes. Switch Auto back on when you're ready.", "warning")
             return True, ""
 
-    def confirm_channels(self, kinds: dict[int, str]) -> tuple[bool, str]:
-        """A person confirmed (or corrected) what is on each channel."""
+    def confirm_channels(self, kinds: dict[int, str], names: dict[int, str]) -> tuple[bool, str]:
+        """A person confirmed (or corrected) what is on each channel.
+
+        ``names`` are the channel names they were shown, so a stale list is refused.
+        """
         with self._lock:
-            return self.channel_help.confirm(kinds)
+            return self.channel_help.confirm(kinds, names)
 
     def set_channel_listening(self, on: bool) -> tuple[bool, str]:
         """The Pause / Resume channel listening button."""

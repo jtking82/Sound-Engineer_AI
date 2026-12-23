@@ -179,7 +179,7 @@ def with_channel_5(w):
 def test_channel_setup_needs_pin(web):
     w = web(access_pin="4321")
     channels = with_channel_5(w)
-    body = {"kinds": {"5": "bass"}}
+    body = {"kinds": {"5": "bass"}, "names": {"5": "Acoustic"}}
     assert w.post("channel_setup", body)[0] == 401
     assert channels.helped_kind(5) == "leave_alone"
     status, reply = w.post("channel_setup", body, headers={"X-Pin": "4321"})
@@ -214,10 +214,36 @@ def test_channel_listen_needs_true_or_false(web, body):
 def test_channel_setup_rejects_bad_body(web, kinds):
     w = web()
     channels = with_channel_5(w)
-    status, reply = w.post("channel_setup", {"kinds": kinds})
+    status, reply = w.post("channel_setup", {"kinds": kinds, "names": {"5": "Acoustic"}})
     assert status == 200
     assert reply == {"ok": False, "message": "That channel list was not valid."}
     assert channels.helped_kind(5) == "leave_alone"
+
+
+@pytest.mark.parametrize("names", [
+    "missing", None, [], "Acoustic", {"5": 3}, {"5": None}, {"x": "Acoustic"}, {"33": "Acoustic"},
+])
+def test_channel_setup_needs_the_names_that_were_shown(web, names):
+    w = web()
+    channels = with_channel_5(w)
+    body = {"kinds": {"5": "bass"}}
+    if names != "missing":
+        body["names"] = names
+    reply = w.post("channel_setup", body)[1]
+    assert reply == {"ok": False, "message": "That channel list was not valid."}
+    assert channels.helped_kind(5) == "leave_alone"
+
+
+CHANGED = "The channel list changed while you were choosing. Please check it again."
+
+
+@pytest.mark.parametrize("names", [{"5": "Guitar"}, {}, {"5": "Acoustic", "6": "Bass"}])
+def test_channel_setup_refuses_a_list_that_changed_meanwhile(web, names):
+    w = web()
+    channels = with_channel_5(w)
+    reply = w.post("channel_setup", {"kinds": {}, "names": names})[1]
+    assert reply == {"ok": False, "message": CHANGED}
+    assert channels.helped_kind(5) == "leave_alone" and channels.needs_setup
 
 
 def test_channel_fresh_needs_pin_and_a_channel_number(web):

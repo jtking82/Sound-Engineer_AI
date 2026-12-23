@@ -130,7 +130,8 @@ def test_practice_mode_never_touches_the_real_channel_list(tmp_path, monkeypatch
         engine = engines[0]
         assert wait_for(lambda: len(engine.snapshot()["channel_help"]["channels"]) >= 31, 20)
         rows = engine.snapshot()["channel_help"]["channels"]
-        confirmed.append(engine.confirm_channels({r["n"]: "leave_alone" for r in rows}))
+        confirmed.append(engine.confirm_channels({r["n"]: "leave_alone" for r in rows},
+                                                 {r["n"]: r["name"] for r in rows}))
         raise KeyboardInterrupt
 
     with socket.socket() as probe:
