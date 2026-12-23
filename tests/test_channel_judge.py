@@ -147,3 +147,13 @@ def test_forget_resets():
     j.add(9, reading(hz125=10))
     assert j.finding(9, inst) is None
     j.forget(12)                                            # unknown channel is fine
+
+
+def test_a_hole_that_cannot_be_boosted_does_not_hide_a_cut():
+    f = judged(reading(hz63=-15, hz250=10), fake_instrument(63, 4000))
+    assert f.centre_hz == 250 and f.delta_db == pytest.approx(-2.0) and f.word == "Muddy"
+
+
+def test_a_cut_comes_before_a_larger_boost():
+    f = judged(reading(hz1000=-15, hz250=5))
+    assert f.centre_hz == 250 and f.delta_db < 0

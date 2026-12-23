@@ -89,12 +89,18 @@ class ChannelJudge:
         target = np.array([inst.target_db.get(BAND_CENTERS[i], 0.0) for i in judged])
         dev = (levels - np.median(levels)) - (target - np.median(target))
 
-        worst = int(np.argmax(np.abs(dev)))
-        centre, d = BAND_CENTERS[judged[worst]], float(dev[worst])
-        if d > self.tolerance_db:
+        # Cuts come first. A hole that may not or need not be boosted must not
+        # hide a band that has too much.
+        found = [(BAND_CENTERS[i], float(d)) for i, d in zip(judged, dev)]
+        cuts = [(c, d) for c, d in found if d > self.tolerance_db]
+        if cuts:
+            centre, d = max(cuts, key=lambda pair: pair[1])
             amount = min(max(d - self.tolerance_db / 2.0, 1.0), 2.0)
             return ChannelFinding(centre, -amount, TOO_MUCH[centre], d)
-        if d < -(self.tolerance_db + 2.0) and centre in BOOST_BANDS:
+        boosts = [(c, d) for c, d in found
+                  if d < -(self.tolerance_db + 2.0) and c in BOOST_BANDS]
+        if boosts:
+            centre, d = min(boosts, key=lambda pair: pair[1])
             return ChannelFinding(centre, 1.0, TOO_LITTLE[centre], d)
         return None
 
