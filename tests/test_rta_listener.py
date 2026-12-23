@@ -194,13 +194,24 @@ def visit_5_then_9(sim, lst):
     sim.state[RTA_SOURCE] = 6  # no push
 
 
-def test_report_of_an_earlier_borrowed_channel_is_not_a_person(rig):
+def test_report_of_an_earlier_borrowed_channel_is_not_saved_as_the_setting(rig):
     sim, client, lst = rig
     visit_5_then_9(sim, lst)
     lst.console_reported(RTA_SOURCE, 6, time.monotonic())  # e.g. the Mixer page's poll
     run_until(lst, [9], lambda r: r is not None)  # a whole visit, after any hold
     lst.release()
     assert shows(sim, 72, 1)
+
+
+def test_an_earlier_borrowed_channel_picked_on_the_console_pauses(rig):
+    sim, client, lst = rig
+    borrow(lst, 5)
+    run_until(lst, [5, 9], lambda r: status(lst)["channel"] == 9)
+    assert lst.link.get(RTA_SOURCE) == (10,)
+    sim.set_local(RTA_SOURCE, 6)  # someone picks channel 5 on the desk
+    assert wait_for(lambda: status(lst)["paused"] == "spectrum")
+    assert lst.tick(time.monotonic(), [5, 9]) is None
+    assert sim.state[RTA_SOURCE] == 6
 
 
 def test_person_used_rta_mid_borrow_remembers_the_borrowed_channels(rig):
@@ -231,6 +242,7 @@ def test_hands_off_restores_at_once(rig):  # Review Focus 5
     borrow(lst, 5)
     lst.hands_off(True)
     assert shows(sim, 72, 1)
+    assert client.get("/info") is not None  # both restore writes have landed
     writes = len(sim.received)
     lst.pause(True)
     lst.person_used_rta(time.monotonic())
@@ -326,6 +338,7 @@ def test_restore_waits_for_the_console_to_come_back(rig, how):
     assert sim.state[RTA_SOURCE] == 6
     assert lst.tick(time.monotonic(), [5]) is None
     assert shows(sim, 72, 1)
+    assert client.get("/info") is not None  # both restore writes have landed
     writes = len(sim.received)
     lst.release()
     assert client.get("/info") is not None

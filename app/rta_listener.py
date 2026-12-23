@@ -148,11 +148,12 @@ class RtaListener:
     def console_reported(self, address: str, value: int, now: float) -> None:
         """The console sent its analyser source or position."""
         with self._lock:
-            # Any source we set may still be showing: a write can get lost.
             if self._restore_due and not self._reading:
                 ours = self._left[0]
             elif self._saved is not None and not self._lost and self._sent:
-                ours = {s for _, s in self._sent}
+                # Only the last one: an earlier channel may be a person's choice,
+                # and readings would be of the wrong channel either way.
+                ours = {self._sent[-1][1]}
             else:
                 return
             if address == RTA_SOURCE:
