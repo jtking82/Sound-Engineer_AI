@@ -26,6 +26,12 @@ RATIOS = [1.1, 1.3, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.0, 10.0, 20.0, 100.0]
 GAIN_MIN_DB, GAIN_MAX_DB = -12.0, 60.0
 GAIN_STEP_DB = 0.5
 
+# EQ band types, the values of /ch/NN/eq/N/type (same order as EQ_TYPES).
+EQ_TYPE_LCUT, EQ_TYPE_LSHV, EQ_TYPE_PEQ, EQ_TYPE_VEQ, EQ_TYPE_HSHV, EQ_TYPE_HCUT = range(6)
+
+# Frequency range of the channel low cut (/ch/NN/preamp/hpf).
+LOWCUT_MIN_HZ, LOWCUT_MAX_HZ = 20.0, 400.0
+
 
 def clamp01(v: float) -> float:
     return min(max(float(v), 0.0), 1.0)
@@ -51,9 +57,19 @@ def ch(n: int) -> str:
     return f"/ch/{n:02d}"
 
 
+def lowcut_to_float(hz: float) -> float:
+    return log_to_float(hz, LOWCUT_MIN_HZ, LOWCUT_MAX_HZ)
+
+
+def float_to_lowcut(v: float) -> float:
+    return float_to_log(v, LOWCUT_MIN_HZ, LOWCUT_MAX_HZ)
+
+
 # ----------------------------------------------------------------------------- preamp mapping
 
 ROUTING_ADDRESSES = [f"/config/routing/IN/{a}-{a + 7}" for a in (1, 9, 17, 25)]
+CARD_ROUTING = range(16, 20)  # /config/routing/IN values for Card 1-8 ... 25-32
+CHLINK_ADDRESSES = [f"/config/chlink/{a}-{a + 1}" for a in range(1, 32, 2)]
 
 
 @dataclass(frozen=True)
@@ -98,9 +114,25 @@ def preamp_route(source: Optional[int], routing: dict[int, int]) -> Optional[Pre
     return None
 
 
+def is_playback(source: Optional[int], routing: dict[int, int]) -> bool:
+    """Whether a channel plays back from the computer card (``source`` and ``routing``
+    as for :func:`preamp_route`). Unknown routing counts as not playback."""
+    if source is None or not 1 <= source <= 32:
+        return False
+    return routing.get((source - 1) // 8) in CARD_ROUTING
+
+
+def eq_addresses(n: int) -> list[str]:
+    """Every address read for a channel's EQ and low cut."""
+    base = ch(n)
+    bands = [f"{base}/eq/{band}/{x}" for band in EQ_BANDS for x in ("type", "f", "g", "q")]
+    return [f"{base}/eq/on", *bands, f"{base}/preamp/hpon", f"{base}/preamp/hpf"]
+
+
 # ----------------------------------------------------------------------------- controls
 
 _EQ_PARAM = re.compile(r"^eq([1-4])_(f|g|q)$")
+_EQ_TYPE_PARAM = re.compile(r"^eq([1-4])_type$")
 
 
 class ParamError(ValueError):
@@ -161,6 +193,25 @@ def encode(param: str, value, fader_ceiling_db: float = 5.0) -> tuple[str, objec
         return "/dyn/attack", float(lin_to_float(_in_range(value, 0, 120, "Attack"), 0.0, 120.0))
     if param == "dyn_release":
         return "/dyn/release", float(log_to_float(_in_range(value, 5, 4000, "Release"), 5.0, 4000.0))
+    raise ParamError("That control does not exist.")
+
+
+def encode_setting(param: str, value) -> tuple[str, object]:
+    """Like :func:`encode`, for the band type and low cut settings.
+
+    These are not Mixer page controls, so :func:`is_valid_param` rejects them.
+    """
+    match = _EQ_TYPE_PARAM.match(param)
+    if match:
+        kind = _in_range(value, EQ_TYPE_LCUT, EQ_TYPE_HCUT, "EQ type")
+        if not kind.is_integer():
+            raise ParamError("EQ type must be a whole number.")
+        return f"/eq/{match.group(1)}/type", int(kind)
+    if param == "lowcut_on":
+        return "/preamp/hpon", 1 if bool(value) else 0
+    if param == "lowcut_hz":
+        hz = _in_range(value, LOWCUT_MIN_HZ, LOWCUT_MAX_HZ, "Low cut")
+        return "/preamp/hpf", float(lowcut_to_float(hz))
     raise ParamError("That control does not exist.")
 
 

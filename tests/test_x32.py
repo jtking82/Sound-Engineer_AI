@@ -2,6 +2,7 @@ import time
 
 import pytest
 
+from mixer.x32_channels import lowcut_to_float
 from mixer.x32_client import X32Client
 from mixer.x32_simulator import X32Simulator
 from mixer.x32_values import (
@@ -85,6 +86,13 @@ def test_get_and_set_round_trip(client, console):
         time.sleep(0.02)
     assert console.state["/main/st/mix/fader"] == pytest.approx(0.6)
     assert client.get_float("/main/st/mix/fader") == pytest.approx(0.6)
+
+
+def test_simulator_has_lowcut_and_links(client):
+    assert client.get("/ch/05/preamp/hpon") == (0,)
+    assert client.get_float("/ch/05/preamp/hpf") == pytest.approx(lowcut_to_float(80))
+    assert client.get("/config/chlink/7-8") == (1,)  # Keys L/R
+    assert client.get("/config/chlink/1-2") == (0,)
 
 
 def test_unknown_address_times_out(client):

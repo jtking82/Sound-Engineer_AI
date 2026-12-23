@@ -10,8 +10,8 @@ console. It understands only what this project uses:
 * ``/meters``      -> streams live level and spectrum frames in the console's real
                       byte format (see mixer/x32_meters.py); ``/renew`` keeps them going
 
-It has 32 named channels, the preamp and routing tables, and four-band channel EQ
-and compressor settings, so the Mixer page can be developed without a console.
+It has 32 named channels, the preamp, routing and channel link tables, and channel
+low cut, four-band EQ and compressor settings, so the Mixer page can be developed without a console.
 
 Run it on its own with ``python -m mixer.x32_simulator`` and point the app at
 127.0.0.1 to try things out.
@@ -28,7 +28,7 @@ from typing import Any
 
 from pythonosc.osc_message import OscMessage
 
-from mixer.x32_channels import RATIOS, float_to_lin
+from mixer.x32_channels import CHLINK_ADDRESSES, RATIOS, float_to_lin, lowcut_to_float
 from mixer.x32_client import build_message
 from mixer.x32_meters import RTA_FREQS, encode_floats, encode_rta
 from mixer.x32_values import fader_to_db, hz_to_eq_freq
@@ -61,6 +61,8 @@ def channel_state(routing: tuple[int, int, int, int]) -> dict[str, Any]:
         state[f"{base}/mix/fader"] = 0.75 if n % 3 else 0.6
         state[f"{base}/mix/on"] = 1
         state[f"{base}/mix/pan"] = 0.5
+        state[f"{base}/preamp/hpon"] = 0
+        state[f"{base}/preamp/hpf"] = lowcut_to_float(80)
         state[f"{base}/eq/on"] = 1
         for band, (hz, kind) in enumerate([(100, 0), (400, 2), (2500, 2), (8000, 4)], start=1):
             state[f"{base}/eq/{band}/type"] = kind
@@ -75,6 +77,8 @@ def channel_state(routing: tuple[int, int, int, int]) -> dict[str, Any]:
         state[f"{base}/dyn/mgain"] = 0.0
         state[f"{base}/dyn/attack"] = 0.1
         state[f"{base}/dyn/release"] = 0.5
+    for address in CHLINK_ADDRESSES:
+        state[address] = 1 if address.endswith("/7-8") else 0  # Keys L/R
     for block, value in enumerate(routing):
         state[f"/config/routing/IN/{block * 8 + 1}-{block * 8 + 8}"] = value
     for index in range(128):
