@@ -4,13 +4,16 @@ import pytest
 
 from ai.channel_eq import (
     ChannelEq,
+    band_hz_text,
     describe_changes,
     is_flat,
+    lowcut_text,
     preset_writes,
     read_channel_eq,
 )
 from ai.instruments import load_instruments
 from mixer import x32_channels as xc
+from mixer.x32_values import eq_freq_to_hz
 
 FLAT_HZ = [100, 500, 2000, 8000]
 
@@ -168,3 +171,10 @@ def test_cut_filter_with_gain_is_zeroed_before_its_type_changes():
     writes = writes_for(raw, "acoustic_guitar")
     assert [w.address for w in writes if "/eq/1/" in w.address] == [
         "/ch/05/eq/1/g", "/ch/05/eq/1/type"]
+
+
+def test_every_console_frequency_step_has_its_own_name():
+    bands = [band_hz_text(eq_freq_to_hz(i / xc.EQ_FREQ_STEPS)) for i in range(xc.EQ_FREQ_STEPS + 1)]
+    cuts = [lowcut_text(xc.float_to_lowcut(i / xc.LOWCUT_STEPS)) for i in range(xc.LOWCUT_STEPS + 1)]
+    assert len(set(bands)) == len(bands)
+    assert len(set(cuts)) == len(cuts)

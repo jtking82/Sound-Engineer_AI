@@ -157,14 +157,21 @@ def _same(now, new) -> bool:
     return abs(now - new) <= SAME_RAW
 
 
+def _step_text(name: float) -> str:
+    # Low steps are under 1 Hz apart, so a half must be kept or two would read the same.
+    if name < 100 and name != int(name):
+        return f"{name:.1f} Hz"
+    return hz_text(int(round(name)))
+
+
 def _hz(hz: float) -> str:
     # The console keeps frequencies in steps that are not round numbers: name
     # each step by its roundest frequency, so a value reads the same both ways.
-    return hz_text(int(round(xc.round_eq_hz(hz))))
+    return _step_text(xc.round_eq_hz(hz))
 
 
 def lowcut_text(hz: float) -> str:
-    return hz_text(int(round(xc.round_lowcut_hz(hz))))
+    return _step_text(xc.round_lowcut_hz(hz))
 
 
 def band_hz_text(hz: float) -> str:
