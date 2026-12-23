@@ -135,3 +135,62 @@ def test_revert_returns_original_raw_values_once():
     assert g.take_reverts() == [(ADDR, 0.5)]
     assert g.take_reverts() == []
     assert g.baseline(ADDR) is None
+
+
+def test_settings_are_reverted():
+    g = SafetyGuard()
+    g.commit_setting("/ch/05/eq/2/type", 0, 2, now=0)
+    g.commit_setting("/ch/05/eq/2/type", 2, 3, now=1)          # second write keeps the first original
+    assert dict(g.take_reverts()) == {"/ch/05/eq/2/type": 0}
+
+
+def test_person_changing_a_setting_holds_the_channel():
+    g = SafetyGuard()
+    g.commit_setting("/ch/05/preamp/hpf", 0.3, 0.5, now=0)
+    assert not g.note_external_setting("/ch/05/preamp/hpf", 0.5, now=1)     # our own echo
+    assert g.note_external_setting("/ch/05/preamp/hpf", 0.6, now=2)
+    plan = g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=3)
+    assert not plan.allowed and "by hand" in plan.reason
+    assert dict(g.take_reverts())["/ch/05/preamp/hpf"] == 0.6              # person's value is the new start
+
+
+def test_hold_for_a_partner_channel():
+    g = SafetyGuard(); g.hold("ch/08", now=0)
+    assert not g.plan("/ch/08/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=1).allowed
+
+
+def test_first_setting_reading_is_not_a_person_and_settings_compare_exactly():
+    g = SafetyGuard()
+    hpf = "/ch/05/preamp/hpf"
+    assert not g.note_external_setting(hpf, 0.3, now=0)          # first sighting
+    assert not g.note_external_setting(hpf, 0.30005, now=1)      # within 1e-4
+    assert g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=2).allowed
+    assert g.note_external_setting(hpf, 0.31, now=3)             # far below the dB echo tolerance
+    assert not g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=4).allowed
+    assert g.take_reverts() == []                                # never written, nothing to undo
+
+
+def test_manual_setting_holds_and_becomes_the_new_original():
+    g = SafetyGuard()
+    on, hpf = "/ch/05/eq/on", "/ch/05/preamp/hpf"
+    g.commit_setting(on, 0, 1, now=0)
+    g.manual_setting(on, 0, now=1)
+    g.manual_setting(hpf, 0.4, now=1)                            # never written by the app
+    assert not g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=2).allowed
+    assert not g.note_external_setting(on, 0, now=3)             # echo of the Mixer page change
+    assert not g.note_external_setting(hpf, 0.4, now=3)
+    assert g.take_reverts() == [(on, 0)]
+
+
+def test_settings_stay_out_of_the_db_change_list_and_are_forgotten_after_undo():
+    g = SafetyGuard()
+    kind = "/ch/05/eq/2/type"
+    g.commit(ADDR, 0.0, 0.5, -1.0, now=0)
+    g.commit_setting(kind, 0, 2, now=0)
+    assert g.touched() == [ADDR]
+    assert g.baseline(kind) is None
+    assert dict(g.take_reverts()) == {ADDR: 0.5, kind: 0}
+    assert g.take_reverts() == []
+    # the old last-set value is no longer mistaken for our own echo
+    g.note_external_setting(kind, 0, now=1)
+    assert g.note_external_setting(kind, 2, now=2)
