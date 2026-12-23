@@ -194,3 +194,44 @@ def test_settings_stay_out_of_the_db_change_list_and_are_forgotten_after_undo():
     # the old last-set value is no longer mistaken for our own echo
     g.note_external_setting(kind, 0, now=1)
     assert g.note_external_setting(kind, 2, now=2)
+
+
+def test_person_putting_a_setting_back_is_a_hand_change():
+    g = SafetyGuard()
+    on = "/ch/05/eq/on"
+    assert not g.note_external_setting(on, 0, now=0)
+    g.commit_setting(on, 0, 1, now=1)                  # the console does not echo our write
+    assert g.note_external_setting(on, 0, now=2)
+    assert not g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=3).allowed
+    assert g.take_reverts() == [(on, 0)]
+
+
+def test_person_putting_a_gain_back_is_a_hand_change():
+    g = SafetyGuard()
+    gain = "/ch/05/eq/2/g"
+    assert not g.note_external(gain, -0.0, 0.5, now=0)
+    g.commit(gain, 0.0, 0.5, -1.0, now=1)
+    assert not g.note_external(gain, -1.0, 0.4667, now=2)     # our own echo is still not a person
+    assert g.note_external(gain, 0.0, 0.5, now=3)
+    assert not g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=4).allowed
+
+
+def test_person_putting_a_gain_back_without_any_echo_is_a_hand_change():
+    g = SafetyGuard()
+    gain = "/ch/05/eq/2/g"
+    assert not g.note_external(gain, -0.0, 0.5, now=0)
+    g.commit(gain, 0.0, 0.5, -1.0, now=1)
+    assert g.note_external(gain, 0.0, 0.5, now=2)
+    assert not g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=3).allowed
+
+
+def test_reading_back_what_undo_wrote_is_not_a_person():
+    g = SafetyGuard()
+    gain, on = "/ch/05/eq/2/g", "/ch/05/eq/on"
+    g.note_external(gain, 0.0, 0.5, now=0)
+    g.note_external_setting(on, 0, now=0)
+    g.commit(gain, 0.0, 0.5, -1.0, now=1)
+    g.commit_setting(on, 0, 1, now=1)
+    g.take_reverts()
+    assert not g.note_external(gain, 0.0, 0.5, now=2)
+    assert not g.note_external_setting(on, 0, now=2)

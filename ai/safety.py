@@ -157,6 +157,9 @@ class SafetyGuard:
             self._original_raw[address] = before_raw
         self._last_change[address] = now
         self._last_set_db[address] = new_db
+        # The console does not echo our writes, so this is now the last known value:
+        # a person putting the old one back must count as a change.
+        self._seen_db[address] = new_db
 
     def note_external(self, address: str, db: float, raw: float, now: float) -> bool:
         """A value arrived from the console. Returns True if a person moved it.
@@ -192,11 +195,12 @@ class SafetyGuard:
         self._original_raw.setdefault(address, before_raw)
         self._last_change[address] = now
         self._last_set_raw[address] = new_raw
+        self._seen_raw[address] = new_raw  # as in commit()
 
     def note_external_setting(self, address: str, raw: float, now: float) -> bool:
         """note_external() for a setting. Returns True if a person changed it."""
         ours = self._last_set_raw.get(address)
-        previous = self._seen_raw.get(address, ours)
+        previous = self._seen_raw.get(address)
         self._seen_raw[address] = raw
         if ours is not None and _same_setting(raw, ours):
             return False
@@ -226,6 +230,10 @@ class SafetyGuard:
     def take_reverts(self) -> list[tuple[str, float]]:
         """Original raw values of everything the app changed; clears the record."""
         items = list(self._original_raw.items())
+        # The caller writes these back, unechoed, so they become the last known values.
+        self._seen_db.update(self._baseline_db)
+        for address in self._last_set_raw:
+            self._seen_raw[address] = self._original_raw[address]
         self._baseline_db.clear()
         self._original_raw.clear()
         self._last_change.clear()
