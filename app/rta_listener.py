@@ -148,12 +148,11 @@ class RtaListener:
     def console_reported(self, address: str, value: int, now: float) -> None:
         """The console sent its analyser source or position."""
         with self._lock:
+            # Any source we set may still be showing: a write can get lost.
             if self._restore_due and not self._reading:
-                left = self._left
-                ours = left[0]
+                ours = self._left[0]
             elif self._saved is not None and not self._lost and self._sent:
-                left = ({s for _, s in self._sent}, self._saved)
-                ours = {self._sent[-1][1]}
+                ours = {s for _, s in self._sent}
             else:
                 return
             if address == RTA_SOURCE:
@@ -162,8 +161,6 @@ class RtaListener:
             elif address != RTA_POSITION or value == POST_EQ:
                 return
             self._person(now)
-            if address == RTA_POSITION:  # the source is still the one we borrowed
-                self._left = left
 
     # ------------------------------------------------------------------ release
 
@@ -245,8 +242,11 @@ class RtaListener:
 
     def _person(self, now: float) -> None:
         self._generation += 1
+        if self._saved is not None:
+            # The console may still be on a channel of ours (only pre/post was
+            # changed, or a write was lost): never save that as the setting.
+            self._left = ({s for _, s in self._sent}, self._saved)
         self._forget()
-        self._left = None
         self._restore_due = False
         self._hold_until = now + self.resume_after_s
 

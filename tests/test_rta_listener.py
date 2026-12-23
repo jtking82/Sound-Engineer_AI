@@ -186,6 +186,34 @@ def test_position_change_does_not_leave_the_borrowed_channel_behind(rig):
     assert shows(sim, 72, 0)
 
 
+def visit_5_then_9(sim, lst):
+    """Borrow channel 5 then 9, then leave the console on 5 as if the move was lost."""
+    borrow(lst, 5)
+    run_until(lst, [5, 9], lambda r: status(lst)["channel"] == 9)
+    assert lst.link.get(RTA_SOURCE) == (10,)
+    sim.state[RTA_SOURCE] = 6  # no push
+
+
+def test_report_of_an_earlier_borrowed_channel_is_not_a_person(rig):
+    sim, client, lst = rig
+    visit_5_then_9(sim, lst)
+    lst.console_reported(RTA_SOURCE, 6, time.monotonic())  # e.g. the Mixer page's poll
+    run_until(lst, [9], lambda r: r is not None)  # a whole visit, after any hold
+    lst.release()
+    assert shows(sim, 72, 1)
+
+
+def test_person_used_rta_mid_borrow_remembers_the_borrowed_channels(rig):
+    sim, client, lst = rig
+    visit_5_then_9(sim, lst)
+    sim.state[RTA_POSITION] = 0  # only pre/post chosen on the Mixer page
+    lst.person_used_rta(time.monotonic())
+    lst.person_used_rta(time.monotonic())  # a second choice must not forget it either
+    borrow(lst, 9)
+    lst.release()
+    assert shows(sim, 72, 0)
+
+
 def test_pause_button_restores(rig):
     sim, client, lst = rig
     borrow(lst, 5)
