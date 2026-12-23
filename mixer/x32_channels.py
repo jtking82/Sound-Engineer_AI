@@ -32,6 +32,11 @@ EQ_TYPE_LCUT, EQ_TYPE_LSHV, EQ_TYPE_PEQ, EQ_TYPE_VEQ, EQ_TYPE_HSHV, EQ_TYPE_HCUT
 # Frequency range of the channel low cut (/ch/NN/preamp/hpf).
 LOWCUT_MIN_HZ, LOWCUT_MAX_HZ = 20.0, 400.0
 
+# The console keeps these in fixed steps: EQ frequency 201 positions (20 Hz to
+# 20 kHz), Q 72 positions, low cut 101 positions (20 to 400 Hz). A value it is
+# sent is stored as the nearest step, so this app only ever sends step values.
+EQ_FREQ_STEPS, EQ_Q_STEPS, LOWCUT_STEPS = 200, 71, 100
+
 
 def clamp01(v: float) -> float:
     return min(max(float(v), 0.0), 1.0)
@@ -51,6 +56,58 @@ def log_to_float(x: float, lo: float, hi: float) -> float:
 
 def float_to_log(v: float, lo: float, hi: float) -> float:
     return lo * (hi / lo) ** clamp01(v)
+
+
+def to_step(v: float, steps: int) -> float:
+    """The nearest of the console's ``steps + 1`` positions between 0.0 and 1.0."""
+    return round(clamp01(v) * steps) / steps
+
+
+_STEPS = ((re.compile(r"/eq/\d/f$"), EQ_FREQ_STEPS), (re.compile(r"/eq/\d/q$"), EQ_Q_STEPS),
+          (re.compile(r"/preamp/hpf$"), LOWCUT_STEPS))
+
+
+def console_step(address: str, value):
+    """What the console stores when it is sent ``value`` for ``address``."""
+    if isinstance(value, float):
+        for pattern, steps in _STEPS:
+            if pattern.search(address):
+                return to_step(value, steps)
+    return value
+
+
+def _round_hz(hz: float, to_float, from_float, steps: int) -> float:
+    """The roundest frequency in the console step that ``hz`` falls in.
+
+    Every value in one step reads the same, so what the app shows matches
+    whatever the console reports back (a 250 Hz band reads 248.9 Hz).
+    """
+    position = round(clamp01(to_float(hz)) * steps)
+    centre = from_float(position / steps)
+
+    def same(c: float) -> bool:
+        return c > 0 and round(clamp01(to_float(c)) * steps) == position
+
+    exponent = math.floor(math.log10(centre))
+    # Two figures, then three figures ending in 0 or 5, then any three figures.
+    for unit in (10.0 ** (exponent - 1), 5 * 10.0 ** (exponent - 2), 10.0 ** (exponent - 2)):
+        k = round(centre / unit)
+        found = [round((k + i) * unit, 2) for i in range(-3, 4) if same((k + i) * unit)]
+        if found:
+            # Roundest first (1 kHz rather than 990 Hz), then the closest.
+            return min(found, key=lambda c: (len(f"{c:g}".replace(".", "").strip("0")),
+                                             abs(math.log(c / centre))))
+    return float(f"{centre:.3g}")
+
+
+def round_eq_hz(hz: float) -> float:
+    """An EQ band frequency as a person would say it, e.g. 248.9 -> 250."""
+    return _round_hz(hz, hz_to_eq_freq, eq_freq_to_hz, EQ_FREQ_STEPS)
+
+
+def round_lowcut_hz(hz: float) -> float:
+    """A low cut frequency as a person would say it, e.g. 101.0 -> 100."""
+    return _round_hz(hz, lowcut_to_float, float_to_lowcut, LOWCUT_STEPS)
 
 
 def ch(n: int) -> str:
@@ -173,11 +230,12 @@ def encode(param: str, value, fader_ceiling_db: float = 5.0) -> tuple[str, objec
     if match:
         band, kind = match.group(1), match.group(2)
         if kind == "f":
-            return f"/eq/{band}/f", float(hz_to_eq_freq(_in_range(value, 20, 20000, "Frequency")))
+            hz = _in_range(value, 20, 20000, "Frequency")
+            return f"/eq/{band}/f", to_step(hz_to_eq_freq(hz), EQ_FREQ_STEPS)
         if kind == "g":
             return f"/eq/{band}/g", float(db_to_eq_gain(_in_range(value, -15, 15, "Gain")))
         q = _in_range(value, 0.3, 10, "Q")  # the console's Q scale runs from 10 (value 0) down to 0.3
-        return f"/eq/{band}/q", float(log_to_float(q, 10.0, 0.3))
+        return f"/eq/{band}/q", to_step(log_to_float(q, 10.0, 0.3), EQ_Q_STEPS)
     if param == "dyn_on":
         return "/dyn/on", 1 if bool(value) else 0
     if param == "dyn_thr":
@@ -211,7 +269,7 @@ def encode_setting(param: str, value) -> tuple[str, object]:
         return "/preamp/hpon", 1 if bool(value) else 0
     if param == "lowcut_hz":
         hz = _in_range(value, LOWCUT_MIN_HZ, LOWCUT_MAX_HZ, "Low cut")
-        return "/preamp/hpf", float(lowcut_to_float(hz))
+        return "/preamp/hpf", to_step(lowcut_to_float(hz), LOWCUT_STEPS)
     raise ParamError("That control does not exist.")
 
 

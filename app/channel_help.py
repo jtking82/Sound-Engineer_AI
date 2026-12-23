@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from ai.advisor import Suggestion, hz_text
-from ai.channel_eq import ChannelEq, Write, describe_changes, is_flat, preset_writes, read_channel_eq
+from ai.channel_eq import (ChannelEq, Write, band_hz_text, describe_changes, is_flat, lowcut_text,
+                           preset_writes, read_channel_eq)
 from ai.channel_judge import ChannelJudge
 from ai.instruments import LEAVE_ALONE, Instrument, load_instruments
 from app.channel_bank import RTA_POSITION, RTA_SOURCE
@@ -495,21 +496,17 @@ class ChannelHelp:
                 continue
             band = address[len(base):].split("/")[0]
             freq = self._value(f"{base}{band}/f")
-            what = f"Band {band}" if freq is None else _hz(eq_freq_to_hz(freq))
+            what = f"Band {band}" if freq is None else band_hz_text(eq_freq_to_hz(freq))
             out.append({"what": what, "delta_db": round(delta, 2)})
         return out
 
 
-def _hz(hz: float) -> str:
-    return hz_text(int(float(f"{hz:.3g}")))
-
-
 def _summary(inst: Instrument) -> str:
     """``low cut 100 Hz, −2 dB at 250 Hz, +1.5 dB at 5 kHz``"""
-    parts = [] if inst.lowcut_hz is None else [f"low cut {_hz(inst.lowcut_hz)}"]
+    parts = [] if inst.lowcut_hz is None else [f"low cut {lowcut_text(inst.lowcut_hz)}"]
     for band in inst.bands:
         if abs(band.gain_db) < 0.05:
             continue
         sign = "+" if band.gain_db > 0 else "\u2212"
-        parts.append(f"{sign}{abs(band.gain_db):g} dB at {_hz(band.hz)}")
+        parts.append(f"{sign}{abs(band.gain_db):g} dB at {band_hz_text(band.hz)}")
     return ", ".join(parts)

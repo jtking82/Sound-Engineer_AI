@@ -107,8 +107,8 @@ def preset_writes(n: int, current: ChannelEq, raw_now: Callable[[str], Optional[
     add(*xc.encode("eq_on", True), _EQ, "On" if current.eq_on else "Off", "On")
 
     if inst.lowcut_hz is not None:
-        before = _hz(current.lowcut_hz) if current.lowcut_on else "Off"
-        after = _hz(inst.lowcut_hz)
+        before = lowcut_text(current.lowcut_hz) if current.lowcut_on else "Off"
+        after = lowcut_text(inst.lowcut_hz)
         add(*xc.encode_setting("lowcut_on", True), _LOW_CUT, before, after)
         add(*xc.encode_setting("lowcut_hz", inst.lowcut_hz), _LOW_CUT, before, after)
 
@@ -158,8 +158,18 @@ def _same(now, new) -> bool:
 
 
 def _hz(hz: float) -> str:
-    # Three figures: the console's frequency steps are not round numbers.
-    return hz_text(int(float(f"{hz:.3g}")))
+    # The console keeps frequencies in steps that are not round numbers: name
+    # each step by its roundest frequency, so a value reads the same both ways.
+    return hz_text(int(round(xc.round_eq_hz(hz))))
+
+
+def lowcut_text(hz: float) -> str:
+    return hz_text(int(round(xc.round_lowcut_hz(hz))))
+
+
+def band_hz_text(hz: float) -> str:
+    """An EQ band frequency for people: ``250 Hz``, ``5 kHz``."""
+    return _hz(hz)
 
 
 def _current_band_text(band: BandState) -> str:

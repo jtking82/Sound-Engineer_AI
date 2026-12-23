@@ -122,7 +122,8 @@ def test_eq_and_compressor_controls(make_rig):
     rig = make_rig()
     checks = [
         ("eq2_g", -4.5, "/ch/01/eq/2/g", lambda v: eq_gain_to_db(v) == pytest.approx(-4.5)),
-        ("eq3_f", 3000, "/ch/01/eq/3/f", lambda v: 20 * 1000 ** v == pytest.approx(3000, rel=1e-3)),
+        # Sent as the console's nearest frequency step (201 steps), within half a step.
+        ("eq3_f", 3000, "/ch/01/eq/3/f", lambda v: 20 * 1000 ** v == pytest.approx(3000, rel=0.018)),
         ("dyn_thr", -24, "/ch/01/dyn/thr", lambda v: v == pytest.approx(0.6)),
         ("dyn_ratio", 7, "/ch/01/dyn/ratio", lambda v: v == 7 and isinstance(v, int)),
         ("dyn_on", False, "/ch/01/dyn/on", lambda v: v == 0),

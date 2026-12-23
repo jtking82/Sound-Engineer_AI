@@ -29,8 +29,9 @@ def wait_for(condition, timeout=20.0, step=0.05):
 
 
 class Rig:
-    def __init__(self, path, mode="monitor"):
-        self.sim = X32Simulator(routing=(0, 1, 18, 3)).start()  # channels 17-24 are playback
+    def __init__(self, path, mode="monitor", stepped=False):
+        # Channels 17-24 are playback. A stepped console keeps frequency and Q in its own steps.
+        self.sim = X32Simulator(routing=(0, 1, 18, 3), stepped=stepped).start()
         self.engine = Engine(
             Settings(x32_host=self.sim.host, mode="suggest" if mode == "auto" else mode,
                      min_interval_s=1.0),
@@ -88,8 +89,8 @@ class Rig:
 def make_rig(tmp_path):
     rigs = []
 
-    def factory(mode="monitor"):
-        rig = Rig(tmp_path / "channels.json", mode)
+    def factory(mode="monitor", stepped=False):
+        rig = Rig(tmp_path / "channels.json", mode, stepped)
         rigs.append(rig)
         return rig
 
@@ -351,3 +352,23 @@ def test_a_pair_whose_eqs_differ_is_not_changed(make_rig):
     rig.engine.set_mode("auto")
     time.sleep(1.5)
     assert rig.writes("/ch/07/eq") == [] and rig.writes("/ch/08/eq") == []
+
+
+def test_a_preset_on_a_stepped_console_is_not_a_hand_change_and_undo_restores_it(make_rig):
+    rig = make_rig(mode="suggest", stepped=True)
+    rig.confirm({5: "acoustic_guitar"})
+    assert wait_for(lambda: rig.suggestion("preset:5"))
+    settings = [a for a in xc.eq_addresses(5) if a.endswith(("/f", "/q", "/hpf"))]
+    original = {a: rig.sim.state[a] for a in settings}
+    assert rig.engine.apply("preset:5") == (True, "")
+    assert wait_for(lambda: rig.sim.state["/ch/05/eq/1/type"] == 2)  # the preset's last write
+    rig.engine.channels._fetch(xc.eq_addresses(5))  # the regular re-read, now
+    rig.engine.client.get("/info", timeout=2)  # every reply before it has been handled
+    events = [e["text"] for e in rig.snap()["events"]]
+    assert not any(t.startswith("Someone changed the EQ") for t in events)
+    engine = rig.engine
+    with engine._lock:
+        plan = engine.guard.plan("/ch/05/eq/2/g", "eq", -2.0, -1.0, Origin.AUTO, engine._clock())
+    assert "by hand" not in plan.reason
+    assert rig.engine.revert_all()[0]
+    assert wait_for(lambda: {a: rig.sim.state[a] for a in settings} == original)

@@ -49,12 +49,13 @@ def apply(raw, writes):
 def test_read_channel_eq_decodes_values():
     current = eq(gains=[0, -2, 1.5, 0], lowcut_on=True, lowcut_hz=100)
     assert current.eq_on and current.lowcut_on
-    assert current.lowcut_hz == pytest.approx(100)
+    # Frequency and Q are sent in the console's steps, so they read back within half a step.
+    assert current.lowcut_hz == pytest.approx(100, rel=0.016)
     band = current.bands[1]
     assert band.type == xc.EQ_TYPE_PEQ
-    assert band.hz == pytest.approx(500)
+    assert band.hz == pytest.approx(500, rel=0.018)
     assert band.gain_db == pytest.approx(-2)
-    assert band.q == pytest.approx(2.0)
+    assert band.q == pytest.approx(2.0, rel=0.026)
 
 
 def test_flat_rules():
@@ -98,7 +99,7 @@ def test_write_order_values_and_eq_switched_on():
     ]
     values = {w.address: w.raw for w in writes}
     assert values["/ch/05/eq/on"] == 1 and values["/ch/05/preamp/hpon"] == 1
-    assert values["/ch/05/preamp/hpf"] == pytest.approx(xc.lowcut_to_float(100))
+    assert values["/ch/05/preamp/hpf"] == pytest.approx(0.54)  # the console step nearest 100 Hz
     assert values["/ch/05/eq/2/g"] == pytest.approx(xc.encode("eq2_g", -2)[1])
     assert values["/ch/05/eq/1/g"] == pytest.approx(0.5)
     rows = describe_changes(writes)

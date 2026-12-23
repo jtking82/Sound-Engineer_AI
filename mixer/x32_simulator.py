@@ -28,8 +28,8 @@ from typing import Any
 
 from pythonosc.osc_message import OscMessage
 
-from mixer.x32_channels import (CHLINK_ADDRESSES, RATIOS, float_to_lin, float_to_log, float_to_lowcut,
-                                lowcut_to_float)
+from mixer.x32_channels import (CHLINK_ADDRESSES, RATIOS, console_step, float_to_lin, float_to_log,
+                                float_to_lowcut, lowcut_to_float)
 from mixer.x32_client import build_message
 from mixer.x32_meters import RTA_FREQS, encode_floats, encode_rta
 from mixer.x32_values import eq_freq_to_hz, eq_gain_to_db, fader_to_db, hz_to_eq_freq
@@ -138,12 +138,17 @@ class X32Simulator:
         port: int = 0,
         routing: tuple[int, int, int, int] = (0, 1, 2, 3),
         meter_forms: tuple[str, ...] = ("s", "si", "siii"),
+        stepped: bool = False,
     ) -> None:
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind((host, port))
         self._sock.settimeout(0.2)
         self.host, self.port = self._sock.getsockname()
         self.state = default_state(routing)
+        # Like a real console: frequency and Q are kept in the console's own steps.
+        self.stepped = stepped
+        if stepped:
+            self.state = {a: console_step(a, v) for a, v in self.state.items()}
         self.received: list[tuple[str, tuple]] = []  # log of writes, for tests
         self.meter_requests: list[tuple] = []  # log of /meters requests, for tests
         self.meter_forms = meter_forms  # which /meters argument layouts this "console" accepts
@@ -211,6 +216,8 @@ class X32Simulator:
                             sub[0] = time.monotonic() + METER_SECONDS
             return
         if params:
+            if self.stepped:
+                params = (console_step(address, params[0]),) + tuple(params[1:])
             with self._lock:
                 self.state[address] = params[0]
                 self.received.append((address, params))
