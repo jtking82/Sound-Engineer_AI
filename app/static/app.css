@@ -198,6 +198,37 @@ button.handsoff[aria-pressed="true"] { background: var(--bad); color: var(--on-s
 .undo { margin-bottom: 28px; }
 .undo li { padding: 4px 0; color: var(--dim); }
 
+/* ---------- channels ---------- */
+.chan { margin-bottom: 28px; }
+.chan .help { margin: 0 0 10px; }
+.chan-list { max-height: 24rem; overflow-y: auto; border-bottom: 1px solid var(--line); }
+.chan-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-items: center;
+  padding: 10px 2px;
+  border-top: 1px solid var(--line);
+}
+.chan-list .who { display: flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; overflow-wrap: anywhere; }
+.chan-list .chnum { font-weight: 700; font-variant-numeric: tabular-nums; }
+.chan-list .state { display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: 0.9rem; }
+.chan-list .what { display: flex; flex-direction: column; color: var(--dim); font-size: 0.85rem; min-width: 0; }
+.chan-list .change { color: var(--text); font-variant-numeric: tabular-nums; }
+.chan-list button { min-height: 44px; padding: 0 14px; font-size: 0.92rem; justify-self: end; }
+.chan-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+
+.setup-rows { margin: 14px 0; }
+.setup-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 12px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.setup-row select { margin: 0; }
+@media (max-width: 520px) { .setup-row { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
+#dlg-channels .dlg-actions { position: sticky; bottom: -24px; margin: 14px -24px -24px; padding: 14px 24px; background: var(--panel); border-top: 1px solid var(--line); }
+
+.change-table { border-collapse: collapse; margin-top: 8px; font-size: 0.92rem; font-variant-numeric: tabular-nums; }
+.change-table th, .change-table td { text-align: left; vertical-align: top; padding: 4px 18px 4px 0; border-bottom: 1px solid var(--line); }
+.change-table thead th { color: var(--dim); font-weight: 400; }
+.change-table tbody th { font-weight: 650; }
+
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chips button { min-height: 44px; padding: 0 14px; font-size: 0.92rem; }
 .chips button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
