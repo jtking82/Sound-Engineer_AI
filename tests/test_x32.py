@@ -1,3 +1,4 @@
+import threading
 import time
 
 import pytest
@@ -116,3 +117,27 @@ def test_no_console_means_connect_fails_but_does_not_raise():
         assert not c.online
     finally:
         c.close()
+
+
+def test_a_late_connect_after_close_starts_nothing(console):
+    c = X32Client(console.host, console.port)
+    c.close()
+    before = threading.active_count()
+    assert c.connect(timeout=0.3) is False
+    assert c._threads == [] and c._sock is None
+    assert threading.active_count() == before
+
+
+def test_sending_after_close_is_a_clear_error(client):
+    client.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        client.send("/xremote")
+    with pytest.raises(RuntimeError, match="closed"):
+        client.set("/main/st/mix/fader", 0.5)
+
+
+def test_close_wakes_a_waiting_read(client, console):
+    started = time.monotonic()
+    threading.Timer(0.2, client.close).start()
+    assert client.get("/nonsense/path", timeout=3.0) is None
+    assert time.monotonic() - started < 1.5
