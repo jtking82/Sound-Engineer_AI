@@ -98,7 +98,7 @@ git pull</pre>
 <tr><td>Apply starting EQ</td><td>Sets a gentle starting EQ on a channel that has none. It always waits for your tap, even in Auto.</td></tr>
 <tr><td>Start fresh</td><td>For a channel that already has EQ. Shows before and after; nothing changes until you approve it.</td></tr>
 <tr><td>Pause channel listening</td><td>Gives the analyser on the board back to you. Tap <b>Resume channel listening</b> to carry on.</td></tr>
-<tr><td>Put everything back</td><td>Undoes what the app changed, on channels as well as Main.</td></tr></table>
+<tr><td>Put everything back</td><td>Undoes what the app changed, on channels as well as Main. If Auto was on, the app switches to Suggest so it doesn't make the same changes again.</td></tr></table>
 <p>It never touches preamp gain, phantom power, faders, mutes, routing, sends or dynamics.</p>
 <div class="note"><b>Not yet tried on our board.</b> Until the site visit checklist (Part F) is done, leave the app in Suggest (the one mode covers Main and channels), and check each change on the board.</div>
 
@@ -134,7 +134,12 @@ git pull
 <tr><td>Low cut scaling</td><td>Apply a starting EQ and check the low cut frequency on the board matches the one the app showed.</td></tr>
 <tr><td>P16 tap point</td><td>Find out whether the P16 monitors are fed before or after channel EQ. If after, EQ changes also change what performers hear. Write down the answer.</td></tr>
 <tr><td>Playback channels</td><td>The channels the app marks as playback are the ones coming from the USB card, and every USB-card channel is marked.</td></tr>
-<tr><td>Channel names and guesses</td><td>The names are right and the guessed instrument list makes sense.</td></tr></table></div>
+<tr><td>Channel names and guesses</td><td>The names are right and the guessed instrument list makes sense.</td></tr>
+<tr><td>RTA band count</td><td>The app expects the board's analyser to send 100 bands. On the Mixer page the spectrum runs smoothly from low to high, with no gap and no flat end. If not, write down what you see.</td></tr>
+<tr><td>Picking the RTA on the board</td><td>While the app is listening to a channel, pick another spectrum on the board's RTA screen. The app says channel listening is paused, and your choice stays on the board.</td></tr>
+<tr><td>Hands off and the RTA</td><td>While the app is listening to a channel, tap Hands off. The board's RTA goes back to what it showed before.</td></tr>
+<tr><td>Starting EQ and Put everything back</td><td>Apply a starting EQ. What happened (on the Dashboard) does not say anyone changed that channel by hand. Then tap Put everything back: the channel's EQ and low cut are exactly as they were.</td></tr>
+<tr><td>A hand change on the board</td><td>Change the EQ of a confirmed channel on the board. The app says it was changed by hand and leaves that channel alone for a minute.</td></tr></table></div>
 
 <div class="note"><b>Remember:</b> the app is an extra pair of ears, not a replacement for the sound operator. If you are unsure, tap Hands off.</div>
 </body></html>
