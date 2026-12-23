@@ -145,3 +145,25 @@ def test_row_describes_whole_band_when_only_shape_changes():
         {"what": "Band 2", "before": "\u22122 dB at 250 Hz",
          "after": "\u22122 dB at 250 Hz, new shape"},
     ]
+
+
+@pytest.mark.parametrize("kind, name", [(xc.EQ_TYPE_LCUT, "Low cut"),
+                                        (xc.EQ_TYPE_HCUT, "High cut")])
+def test_cut_filter_outside_the_preset_is_made_parametric(kind, name):
+    raw = flat_raw(5)
+    raw["/ch/05/eq/1/type"] = kind
+    assert is_flat(read_channel_eq(5, raw.get))   # types do not count towards flat
+    writes = writes_for(raw, "acoustic_guitar")
+    band1 = [w for w in writes if "/eq/1/" in w.address]
+    assert [(w.address, w.raw, w.before_raw, w.kind) for w in band1] == [
+        ("/ch/05/eq/1/type", xc.EQ_TYPE_PEQ, kind, "setting")]
+    assert {"what": "Band 1", "before": f"{name} filter at 100 Hz",
+            "after": "Flat"} in describe_changes(writes)
+
+
+def test_cut_filter_with_gain_is_zeroed_before_its_type_changes():
+    raw = flat_raw(5, gains=[-6, 0, 0, 0])
+    raw["/ch/05/eq/1/type"] = xc.EQ_TYPE_LCUT
+    writes = writes_for(raw, "acoustic_guitar")
+    assert [w.address for w in writes if "/eq/1/" in w.address] == [
+        "/ch/05/eq/1/g", "/ch/05/eq/1/type"]

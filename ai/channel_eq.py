@@ -21,6 +21,8 @@ FLAT_DB = 0.25
 SAME_RAW = 1e-4
 
 _LOW_CUT, _EQ = "Low cut", "EQ"
+# Band types that filter whatever their gain is.
+_CUT_TYPES = (xc.EQ_TYPE_LCUT, xc.EQ_TYPE_HCUT)
 
 
 @dataclass
@@ -113,7 +115,7 @@ def preset_writes(n: int, current: ChannelEq, raw_now: Callable[[str], Optional[
     for preset in inst.bands:
         b = preset.band
         old = current.bands[b - 1]
-        before = _band_text(old.gain_db, old.hz)
+        before = _current_band_text(old)
         after = _band_text(preset.gain_db, preset.hz)
         if after == before:  # only the width or type differs
             after += ", new shape"
@@ -125,12 +127,17 @@ def preset_writes(n: int, current: ChannelEq, raw_now: Callable[[str], Optional[
         ):
             add(address, value, f"Band {b}", before, after)
 
-    # A starting preset replaces what was there, so level the other bands.
+    # A starting preset replaces what was there, so flatten the other bands.
     in_preset = {preset.band for preset in inst.bands}
     for b, old in zip(xc.EQ_BANDS, current.bands):
-        if b not in in_preset and not _gain_is_flat(old.gain_db):
-            add(*xc.encode(f"eq{b}_g", 0.0), f"Band {b}",
-                _band_text(old.gain_db, old.hz), "Flat")
+        if b in in_preset:
+            continue
+        before = _current_band_text(old)
+        # Gain first, so a stale gain is never heard once the type changes.
+        if not _gain_is_flat(old.gain_db):
+            add(*xc.encode(f"eq{b}_g", 0.0), f"Band {b}", before, "Flat")
+        if old.type in _CUT_TYPES:  # a cut filter works even at 0 dB
+            add(*xc.encode_setting(f"eq{b}_type", xc.EQ_TYPE_PEQ), f"Band {b}", before, "Flat")
     return writes
 
 
@@ -153,6 +160,12 @@ def _same(now, new) -> bool:
 def _hz(hz: float) -> str:
     # Three figures: the console's frequency steps are not round numbers.
     return hz_text(int(float(f"{hz:.3g}")))
+
+
+def _current_band_text(band: BandState) -> str:
+    if band.type in _CUT_TYPES:
+        return f"{xc.EQ_TYPES[band.type]} filter at {_hz(band.hz)}"
+    return _band_text(band.gain_db, band.hz)
 
 
 def _band_text(gain_db: float, hz: float) -> str:
