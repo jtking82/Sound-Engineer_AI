@@ -134,7 +134,7 @@ Checked read-only against the real Planning Center: the next plan's headers, ite
 
 **Status:** Implemented and tested against a simulated X32; not yet verified on the real board  
 **Branch:** `feature/channel-eq`  
-**Tests:** TEST_COUNT
+**Tests:** 476 passing (`python -m pytest`)
 
 ### What was added
 

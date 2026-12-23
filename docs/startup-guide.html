@@ -64,6 +64,8 @@ git pull</pre>
 <h3>7. Try it without the board</h3>
 <pre>./start.sh demo</pre>
 <p>This starts a practice version with a pretend X32 and room, so it changes nothing real. Open the address it shows on the iPad and try the buttons, including the <b>Mixer</b> tab. Press Ctrl + C to stop.</p>
+<h3>8. Once only, with the board on: confirm the channel list</h3>
+<p>Do this the first time the app runs with the real board, not every Sunday. On the Dashboard, <b>Channel setup</b> opens by itself (or tap <b>Set up channels</b>). Check the instrument guessed for each channel, correct any that are wrong, choose <b>Leave alone</b> for anything the app should not touch, and tap <b>Confirm</b>. Channel EQ help does nothing until the list is confirmed; if you tap <b>Not now</b>, confirm it later. Channels from the playback computer are always left alone. If a channel is renamed on the board, confirm it again.</p>
 <h3>On a Mac</h3>
 <table><tr><th>Step</th><th>What is different</th></tr>
 <tr><td>2</td><td>Open Terminal from Applications, Utilities.</td></tr>
@@ -90,10 +92,8 @@ git pull</pre>
 <p>If a PIN was set, the iPad asks for it the first time you change something.</p>
 <div class="note"><b>Preamp gain</b> on the Mixer is locked so it cannot be changed by accident. Tap <b>Unlock gain</b> to use it. It moves in small steps and locks again after 5 minutes.</div>
 
-<h3>First time: confirm the channel list</h3>
-<p>Do this once, with the board on and the app running. On the Dashboard, <b>Channel setup</b> opens by itself (or tap <b>Set up channels</b>). Check the instrument guessed for each channel, correct any that are wrong, choose <b>Leave alone</b> for anything the app should not touch, and tap <b>Confirm</b>. Channels from the playback computer are always left alone. If a channel is renamed on the board, confirm it again.</p>
 <h3>Channel EQ help</h3>
-<p>The app listens to one channel at a time using the board's own analyser, and suggests small EQ changes. It works without the room microphone.</p>
+<p>Once the channel list is confirmed (Part A, step 8), the app listens to one channel at a time using the board's own analyser, and suggests small EQ changes. It judges channels from the board, not the room microphone. In <b>Watch</b> it does not listen to channels.</p>
 <table><tr><th>Button</th><th>What it does</th></tr>
 <tr><td>Apply starting EQ</td><td>Sets a gentle starting EQ on a channel that has none. It always waits for your tap, even in Auto.</td></tr>
 <tr><td>Start fresh</td><td>For a channel that already has EQ. Shows before and after; nothing changes until you approve it.</td></tr>
@@ -130,10 +130,10 @@ git pull
 <p>For whoever looks after the app. Do this once on the real board, with the new microphone, outside a service.</p>
 <table><tr><th>Check</th><th>How</th></tr>
 <tr><td>RTA source numbering</td><td>When the app says it is listening to channel 5, the analyser on the board shows channel 5.</td></tr>
-<tr><td>RTA band centres</td><td>Play a test tone into a channel and check which band peaks.</td></tr>
+<tr><td>RTA band centres</td><td>Play a test tone into a channel and check which band peaks: it should match the tone's frequency. Write down any difference.</td></tr>
 <tr><td>Low cut scaling</td><td>Apply a starting EQ and check the low cut frequency on the board matches the one the app showed.</td></tr>
 <tr><td>P16 tap point</td><td>Find out whether the P16 monitors are fed before or after channel EQ. If after, EQ changes also change what performers hear. Write down the answer.</td></tr>
-<tr><td>Playback channels</td><td>The channels the app marks as playback are the ones coming from the USB card.</td></tr>
+<tr><td>Playback channels</td><td>The channels the app marks as playback are the ones coming from the USB card, and every USB-card channel is marked.</td></tr>
 <tr><td>Channel names and guesses</td><td>The names are right and the guessed instrument list makes sense.</td></tr></table></div>
 
 <div class="note"><b>Remember:</b> the app is an extra pair of ears, not a replacement for the sound operator. If you are unsure, tap Hands off.</div>
