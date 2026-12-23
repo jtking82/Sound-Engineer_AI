@@ -1,6 +1,7 @@
 import pytest
 
 from ai.safety import Limits, Origin, SafetyGuard
+from mixer import x32_channels as xc
 
 ADDR = "/main/st/eq/2/g"
 
@@ -246,3 +247,24 @@ def test_has_reverts_covers_gains_and_settings():
     assert not guard.has_reverts()
     guard.commit("/ch/05/eq/2/g", 0.0, 0.5, -1.0, 0.0)
     assert guard.has_reverts()
+
+
+@pytest.mark.parametrize("address, steps", [
+    ("/ch/05/eq/2/f", xc.EQ_FREQ_STEPS), ("/ch/05/eq/2/q", xc.EQ_Q_STEPS),
+    ("/ch/05/preamp/hpf", xc.LOWCUT_STEPS),
+])
+def test_stepped_settings_compare_at_half_a_console_step(address, steps):
+    g = SafetyGuard()
+    g.commit_setting(address, 0.2, 0.5, now=0)
+    # A console whose steps are a little different reads back within half a step: not a person.
+    assert not g.note_external_setting(address, 0.5 + 0.45 / steps, now=1)
+    assert g.plan("/ch/05/eq/1/g", "eq", 0.0, -1.0, Origin.AUTO, now=2).allowed
+    assert g.note_external_setting(address, 0.5 + 1.0 / steps, now=3)  # a whole step: a person
+
+
+def test_types_and_switches_still_compare_exactly():
+    g = SafetyGuard()
+    g.commit_setting("/ch/05/eq/2/type", 0, 2, now=0)
+    assert g.note_external_setting("/ch/05/eq/2/type", 3, now=1)
+    g.commit_setting("/ch/05/eq/on", 0, 1, now=2)
+    assert g.note_external_setting("/ch/05/eq/on", 0, now=3)

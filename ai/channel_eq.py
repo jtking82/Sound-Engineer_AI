@@ -17,8 +17,6 @@ from mixer.x32_values import eq_freq_to_hz, eq_gain_to_db
 
 # A band gain this close to 0 dB counts as flat.
 FLAT_DB = 0.25
-# Float raw values this close are the same setting on the console.
-SAME_RAW = 1e-4
 
 _LOW_CUT, _EQ = "Low cut", "EQ"
 # Band types that filter whatever their gain is.
@@ -99,7 +97,7 @@ def preset_writes(n: int, current: ChannelEq, raw_now: Callable[[str], Optional[
     def add(address: str, value, what: str, before: str, after: str) -> None:
         address = base + address
         now = raw_now(address)
-        if _same(now, value):
+        if _same(address, now, value):
             return
         kind = "gain" if address.endswith("/g") else "setting"
         writes.append(Write(address, value, kind, now, what, before, after))
@@ -151,10 +149,11 @@ def _gain_is_flat(db: float) -> bool:
     return abs(db) <= FLAT_DB + 1e-6  # allow for float rounding at the limit
 
 
-def _same(now, new) -> bool:
+def _same(address: str, now, new) -> bool:
+    """Types and switches match exactly; frequency, Q and low cut within half a console step."""
     if isinstance(new, int):
         return now == new
-    return abs(now - new) <= SAME_RAW
+    return abs(now - new) <= xc.setting_tolerance(address) + 1e-9
 
 
 def _step_text(name: float) -> str:

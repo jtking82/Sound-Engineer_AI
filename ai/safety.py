@@ -16,7 +16,8 @@ now?" It enforces
 It also remembers each control's original value so every change the app
 made can be reverted in one step. Besides dB controls, this covers
 "settings" (band type, frequency, Q, EQ on/off, low cut), which are kept as
-raw console values and compared exactly.
+raw console values: types and switches are compared exactly, frequency, Q and
+low cut within half a console step.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass, asdict
 from typing import Optional
+
+from mixer.x32_channels import setting_tolerance
 
 
 class Origin(str, enum.Enum):
@@ -66,11 +69,11 @@ def scope_of(address: str) -> str:
     """The mix an address belongs to: '/main/st/eq/2/g' -> 'main/st', '/mtx/01/...' -> 'mtx/01'."""
     return "/".join(address.strip("/").split("/")[:2])
 EQ_STEP_DB = 0.25  # the X32 EQ gain resolution
-SETTING_TOLERANCE = 1e-4  # settings are raw values; this only absorbs float rounding
 
 
-def _same_setting(a: float, b: float) -> bool:
-    return abs(a - b) <= SETTING_TOLERANCE
+def _same_setting(address: str, a: float, b: float) -> bool:
+    """Settings are raw values: frequency, Q and low cut match within half a console step."""
+    return abs(a - b) <= setting_tolerance(address) + 1e-9
 
 
 class SafetyGuard:
@@ -104,7 +107,7 @@ class SafetyGuard:
             return Plan(False, current_db, 0.0, reason)
 
         if self.hands_off:
-            return refuse("Hands-off is on, so nothing will be changed.")
+            return refuse("Hands off is on, so nothing will be changed.")
         if abs(delta_db) < 0.05:
             return refuse("No change needed.")
         if origin == Origin.AUTO:
@@ -202,9 +205,9 @@ class SafetyGuard:
         ours = self._last_set_raw.get(address)
         previous = self._seen_raw.get(address)
         self._seen_raw[address] = raw
-        if ours is not None and _same_setting(raw, ours):
+        if ours is not None and _same_setting(address, raw, ours):
             return False
-        if previous is None or _same_setting(raw, previous):
+        if previous is None or _same_setting(address, raw, previous):
             return False
         self.manual_setting(address, raw, now)
         return True

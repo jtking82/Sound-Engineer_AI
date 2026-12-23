@@ -67,6 +67,19 @@ _STEPS = ((re.compile(r"/eq/\d/f$"), EQ_FREQ_STEPS), (re.compile(r"/eq/\d/q$"), 
           (re.compile(r"/preamp/hpf$"), LOWCUT_STEPS))
 
 
+def setting_tolerance(address: str) -> float:
+    """How far apart two raw values of a setting may be and still be the same setting.
+
+    Frequency, Q and low cut: half a console step, so a board whose steps differ a
+    little from the ones above still reads back what was sent. Band types and
+    switches: exact (this only absorbs float rounding).
+    """
+    for pattern, steps in _STEPS:
+        if pattern.search(address):
+            return 0.5 / steps
+    return 1e-4
+
+
 def console_step(address: str, value):
     """What the console stores when it is sent ``value`` for ``address``."""
     if isinstance(value, float):

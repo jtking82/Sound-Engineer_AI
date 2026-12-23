@@ -178,3 +178,16 @@ def test_every_console_frequency_step_has_its_own_name():
     cuts = [lowcut_text(xc.float_to_lowcut(i / xc.LOWCUT_STEPS)) for i in range(xc.LOWCUT_STEPS + 1)]
     assert len(set(bands)) == len(bands)
     assert len(set(cuts)) == len(cuts)
+
+
+def test_a_setting_within_half_a_console_step_is_not_written_again():
+    raw = flat_raw(5)
+    first = apply(raw, writes_for(raw, "acoustic_guitar"))
+    # A console with slightly different steps reads the frequency, Q and low cut back a little off.
+    nudged = dict(first)
+    for address, steps in (("/ch/05/eq/2/f", xc.EQ_FREQ_STEPS), ("/ch/05/eq/2/q", xc.EQ_Q_STEPS),
+                           ("/ch/05/preamp/hpf", xc.LOWCUT_STEPS)):
+        nudged[address] = first[address] + 0.45 / steps
+    assert writes_for(nudged, "acoustic_guitar") == []
+    nudged["/ch/05/eq/2/f"] = first["/ch/05/eq/2/f"] + 1.0 / xc.EQ_FREQ_STEPS  # a whole step off
+    assert [w.address for w in writes_for(nudged, "acoustic_guitar")] == ["/ch/05/eq/2/f"]
