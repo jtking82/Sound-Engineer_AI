@@ -297,6 +297,7 @@ function pausedText(listening) {
       (wait == null ? "" : " It starts again in " + Math.max(1, Math.ceil(wait / 60)) + " min."),
     offline: "Channel listening is paused because the console isn\u2019t responding.",
     hands_off: "Channel listening is paused while Hands off is on.",
+    unreadable: "Can\u2019t read the console\u2019s analyser. Trying again shortly.",
   }[listening.paused] || "";
 }
 
@@ -402,17 +403,28 @@ function showSetupRows() {
 $("#chan-setup").onclick = openSetup;
 $("#setup-more").onclick = () => { setupShowAll = !setupShowAll; showSetupRows(); };
 $("#setup-cancel").onclick = () => $("#dlg-channels").close();
+// The channels and names a list of rows shows, to tell whether it is still current.
+const setupShape = (channels) => JSON.stringify(channels.map((c) => [c.n, c.name]));
+
 $("#form-channels").addEventListener("submit", async (event) => {
   event.preventDefault();
   const kinds = {};
+  const names = {};  // what was shown, so the app can refuse a list that changed meanwhile
   for (const r of setupRows) {
+    names[r.channel.n] = r.channel.name;
     if (!r.channel.playback) kinds[r.channel.n] = r.select.value;
   }
   $("#setup-ok").disabled = true;
-  const result = await api("channel_setup", { kinds });
+  const result = await api("channel_setup", { kinds, names });
   $("#setup-ok").disabled = false;
   if (result.cancelled) return;
   if (!result.ok) {  // shown inside the dialog, which covers the toast
+    await refresh();
+    const help = state && state.channel_help;
+    if (help && setupShape(help.channels) !== setupShape(setupRows.map((r) => r.channel))) {
+      $("#dlg-channels").close();
+      openSetup();  // the rows as they are now
+    }
     $("#setup-error").textContent = result.message || "Could not save.";
     $("#setup-error").hidden = false;
     return;
