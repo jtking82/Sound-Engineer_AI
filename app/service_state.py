@@ -123,6 +123,15 @@ class ServiceState:
                 "status": self._status(live),
             }
 
+    def current(self) -> dict | None:
+        """The current item, for the session log. ``position`` counts from 1."""
+        with self._lock:
+            index = self._current_index()
+            if index is None:
+                return None
+            row = self._order.rows[index]
+            return {"title": row.title, "kind": row.kind, "key": row.key_label, "position": index + 1}
+
     # --- helpers (call with the lock held) ---------------------------------
 
     def _index_of(self, item_id: str | None) -> int | None:

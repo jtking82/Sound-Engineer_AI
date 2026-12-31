@@ -188,6 +188,7 @@ class DashboardServer:
 
     def perform(self, action: str, body: dict) -> tuple[bool, str]:
         e = self.engine
+        e.session_log.record_action(action, body)
         if action == "mode":
             mode = body.get("mode")
             ok, message = e.set_mode(mode)

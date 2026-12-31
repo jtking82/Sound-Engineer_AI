@@ -26,7 +26,7 @@ def wait_for(condition, timeout=20.0, step=0.1):
 
 
 class Rig:
-    def __init__(self, scenario="muddy", **overrides):
+    def __init__(self, scenario="muddy", session_log=None, **overrides):
         self.engine = self.room = None
         self.sim = X32Simulator().start()
         try:  # a rig that fails to start must not leave its threads running
@@ -39,7 +39,7 @@ class Rig:
             settings.update(overrides)
             self.engine = Engine(
                 Settings(**settings), self.source, x32_port=self.sim.port,
-                simulated=True, advisor_overrides=FAST,
+                simulated=True, advisor_overrides=FAST, session_log=session_log,
             )
             self.engine.start()
             if self.engine.client is not None:  # (tests may deliberately configure no console)

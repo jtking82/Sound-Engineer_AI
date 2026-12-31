@@ -29,6 +29,7 @@ from app.pco_settings import PcoSettings
 from app.service_demo import demo_order
 from app.service_state import NOT_SET_UP_TEXT, ServiceState
 from app.service_sync import ServiceSync
+from app.session_log import SessionLog
 from app.settings import MODES, Settings
 from audio.bands import BandAnalyzer, LevelFrame
 from mixer.x32_client import X32_PORT, X32Client
@@ -55,6 +56,7 @@ RUNAWAY_WINDOW_S = 600.0
 MODE_NAMES = {"monitor": "Watch", "suggest": "Suggest", "auto": "Auto"}
 USABLE_EQ_TYPES = {1, 2, 3, 4}  # shelves and parametric bands have a gain control
 MAX_EQ_REACH_OCTAVES = 0.5  # an EQ band this close to the problem can be used for it
+SOUND_LOG_SECONDS = 5.0
 
 
 def limits_from(settings: Settings) -> Limits:
@@ -83,7 +85,12 @@ class Engine:
         pco: Optional[PcoSettings] = None,
         channels_file: Optional[Path] = None,
         listener_overrides: Optional[dict] = None,
+        session_log: Optional[SessionLog] = None,
     ) -> None:
+        self.session_log = session_log or SessionLog.disabled()
+        self._sound_at: Optional[float] = None
+        self._logged_suggestions: dict[str, dict] = {}
+        self._logged_item: Optional[dict] = None
         self.settings = settings
         self._pco = pco
         self._pco_client = None
@@ -120,6 +127,7 @@ class Engine:
         self._auto_times: deque = deque()
         self._labels: dict[str, str] = {}
         self._polled_once = False
+        self._report_log_failure()
 
         self.mode = settings.mode
         if self.mode == "auto":  # automatic mode is never switched on silently at start-up
@@ -366,6 +374,8 @@ class Engine:
             return
         with self._lock:
             if self.guard.note_external(address, db, raw, self._clock()):
+                self.session_log.record("hand_change", address=address,
+                                        label=self._describe(mix, address), value=round(db, 2))
                 self._event(
                     f"Someone changed {self._describe(mix, address)} by hand. Automatic "
                     f"changes to the {self._short(mix)} are paused for "
@@ -396,6 +406,7 @@ class Engine:
 
     def tick(self) -> None:
         now = self._clock()
+        self._report_log_failure()  # here, where no lock is held
         try:  # channel trouble must never stop the Main mix
             self.channel_help.tick(now)  # without the lock: it may wait for the console
         except Exception:
@@ -418,6 +429,10 @@ class Engine:
             findings = [f for f in findings if self._dismissed.get(f.id, 0.0) <= now]
             self._findings = findings
             self._proposals = self._resolve_all(findings, now, stale)
+            try:
+                self._record_tick(now, stale)
+            except Exception:  # recording must never stop the tick
+                log.exception("could not record the session")
 
             if self.mode == "auto":
                 main_ok = not stale and self._auto_allowed()
@@ -437,6 +452,88 @@ class Engine:
             for proposal in self._proposals:
                 proposal.pop("_plan", None)
                 proposal.pop("_auto_ok", None)
+
+    # ------------------------------------------------------------------ the session log
+
+    def _report_log_failure(self) -> None:
+        if self.session_log.take_failure():
+            self._event("The session log can't be written, so this session isn't being recorded.",
+                        "warning")
+
+    def _record_tick(self, now: float, stale: bool) -> None:
+        if self.session_log.path is None:
+            return
+        item = self.service.current()
+        if item != self._logged_item:
+            self._logged_item = item
+            if item is not None:
+                self.session_log.record("service", **item)
+        if self._sound_at is None or now - self._sound_at >= SOUND_LOG_SECONDS:
+            self._sound_at = now
+            self._record_sound(stale)
+        self._record_suggestions()
+
+    def _record_sound(self, stale: bool) -> None:
+        analysis = self.advisor.analysis
+        client = self.client
+        level = None if stale or analysis.level_db is None else round(analysis.level_db, 1)
+        self.session_log.record(
+            "sound", signal="none" if stale else analysis.signal, level_db=level,
+            calibrated=self.settings.spl_offset_db is not None,
+            settled=not stale and analysis.settled,
+            bands=[] if stale else [
+                {"hz": b.hz, "level_db": round(b.level_db, 1), "dev_db": round(b.dev_db, 1),
+                 "state": b.state} for b in analysis.bands],
+            mode=self.mode, hands_off=self.guard.hands_off,
+            console_online=bool(client and client.online),
+            main=self._sound_mix(self.main), stream=self._sound_mix(self.stream),
+        )
+
+    def _sound_mix(self, t: MixTarget) -> dict:
+        fader, on = self._fader_db(t), self._raw(t.on)
+        eq = []
+        for band in range(1, 7):
+            gain, freq = self._eq_gain_db(t, band), self._raw(t.eq_freq(band))
+            if gain is not None:
+                eq.append({"band": band, "hz": None if freq is None else round(eq_freq_to_hz(freq)),
+                           "gain_db": round(gain, 2)})
+        return {"fader_db": None if fader is None else round(fader, 1),
+                "muted": None if on is None else not bool(on), "eq": eq}
+
+    def _record_suggestions(self) -> None:
+        """A line for each suggestion that appeared or went away.
+
+        In Watch too, where the page shows none: that is what there is to learn from.
+        """
+        findings = {f.id: f for f in self._findings}
+        shown = {}
+        for p in self._proposals:
+            finding = findings[p["id"]]
+            shown[p["id"]] = {
+                **{k: p[k] for k in ("id", "title", "kind", "target", "can_apply", "auto", "note")},
+                "centre_hz": finding.centre_hz, "delta_db": finding.delta_db,
+            }
+        before, self._logged_suggestions = self._logged_suggestions, shown
+        for sid, fields in before.items():
+            if sid not in shown:
+                self.session_log.record("suggestion", event="gone", mode=self.mode, **fields)
+        for sid, fields in shown.items():
+            if sid not in before:
+                self.session_log.record("suggestion", event="shown", mode=self.mode, **fields)
+
+    def _record_change(self, origin: str, address: str, label: str, before_raw, after_raw,
+                       reason: str) -> None:
+        def value(raw):
+            if raw is None:
+                return None
+            if address.endswith("/fader"):
+                return round(fader_to_db(raw), 2)
+            if "/eq/" in address and address.endswith("/g"):
+                return round(eq_gain_to_db(raw), 2)
+            return raw
+
+        self.session_log.record("change", origin=origin, address=address, label=label,
+                                before=value(before_raw), after=value(after_raw), reason=reason)
 
     def _auto_allowed(self) -> bool:
         client = self.client
@@ -596,10 +693,14 @@ class Engine:
         new_raw = db_to_fader(plan.new_db) if kind == "fader" else db_to_eq_gain(plan.new_db)
         self.client.set(address, float(new_raw))
         self.guard.commit(address, current, before_raw, plan.new_db, now)
+        self._record_change(origin.value, address, proposal["_label"], before_raw, new_raw,
+                            proposal.get("title", ""))
         partner = proposal.get("_partner")
         if partner is not None:  # a linked pair: both channels get the same value
             other, other_db, other_raw, other_plan = partner
             self.client.set(other, float(new_raw))
+            self._record_change(origin.value, other, proposal["_label"], other_raw, new_raw,
+                                proposal.get("title", ""))
             self.guard.commit(other, other_db, other_raw, other_plan.new_db, now)
         if proposal.get("_channel") is not None:
             self.channel_help.forget(proposal["_channel"], now)
@@ -714,6 +815,8 @@ class Engine:
             # Gains last, so no band briefly has its old gain with a new type or frequency.
             items.sort(key=lambda item: "/eq/" in item[0] and item[0].endswith("/g"))
             for address, raw in items:
+                self._record_change("manual", address, self._labels.get(address, address),
+                                    self._raw(address), raw, "Put everything back")
                 # Types and switches are whole numbers on the console: send them as such.
                 client.set(address, raw if isinstance(raw, int) else float(raw))
             self.channel_help.forget_all()
@@ -764,6 +867,7 @@ class Engine:
         with self._lock:
             self._events.appendleft(entry)
         self._append_change_log(entry)
+        self.session_log.record("event", kind=kind, text=text)
 
     def _append_change_log(self, entry: dict) -> None:
         """Keep a permanent record, one line of JSON per event, so what happened
