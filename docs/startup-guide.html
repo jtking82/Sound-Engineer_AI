@@ -100,7 +100,7 @@ git pull</pre>
 <p>If a PIN was set, the iPad asks for it the first time you change something.</p>
 
 <h3>Reading the room (Dashboard)</h3>
-<p>The app judges about the last 30 seconds of sound. After the sound starts it says <b>Listening</b> until it has heard that much; then it says <b>Sounds balanced</b> or names the problem. Each column is a pitch range, low to high. Boxes above the line mean too much, below the line too little: green is close, amber and red are further out. A word under a column names a range that is too much or too little. A problem has to last 20 seconds before the app suggests a change.</p>
+<p>The app judges about the last 30 seconds of sound. After the sound starts it says <b>Listening</b>, with the boxes dark, until it has heard that much; then it says <b>Sounds balanced</b> or names the problem. Each column is a pitch range, low to high. Boxes above the line mean too much, below the line too little: green is close, amber and red are further out. A range is allowed to be a little more too quiet than too loud before it counts. A word under a column names a range that is too much or too little. A tone problem has to last 20 seconds before the app suggests a change (the <i>Too loud</i> warning, when the loudness has been calibrated, takes 3 seconds).</p>
 
 <h3>Using the Mixer page</h3>
 <p><b>Layers</b> are the buttons at the top: <b>Ch 1–8</b>, <b>Ch 9–16</b>, <b>Ch 17–24</b>, <b>Ch 25–32</b>, <b>Buses 1–8</b> and <b>Buses 9–16</b>. The arrows ◀ ▶ step through them. A phone shows four strips at a time. <b>Main</b> and <b>Stream</b> are always on the right.</p>
@@ -116,8 +116,8 @@ git pull</pre>
 <tr><td>Goes to</td><td>On a channel: the buses it is sent to.</td></tr>
 <tr><td>In this bus</td><td>On a bus: the channels sent to it. To change this, or <i>Goes to</i>, use the board.</td></tr>
 <tr><td>Show spectrum</td><td>Points the board's analyser at the selected strip, and pauses the app's channel listening for a few minutes.</td></tr></table>
-<p>If <i>The board didn't take that change</i> appears, the board did not do what you asked. The message gives what you asked for and what the board has, and the page shows the board's value. Make the change on the board instead, and tell whoever looks after the app.</p>
-<div class="note"><b>EQ and compressor:</b> on our board, changes to these from the app have not yet worked for certain. Listen, and check the board's screen with that channel selected on the board.</div>
+<p>If <i>The board didn't take that change</i> appears, the board did not do what you asked. The message gives what you asked for and what the board has, and the page shows the board's value. The message goes away after a few seconds; it is also kept under <b>What happened</b> on the Dashboard. Make the change on the board instead, and tell whoever looks after the app.</p>
+<div class="note"><b>EQ and compressor:</b> on our board, changes to these from the app did not seem to work. Listen, and check the board's screen with that channel selected on the board.</div>
 <div class="note"><b>Preamp gain</b> is locked so it cannot be changed by accident. It is on a channel's <b>EQ</b> tab. Tap <b>Unlock gain to change it</b>. It moves in small steps and locks again after 5 minutes.</div>
 
 <h3>Channel EQ help</h3>
@@ -133,7 +133,7 @@ git pull</pre>
 <h2>Part C. Shutting down (reverse order)</h2>
 <p><b>1. iPad:</b> tap Hands off. <b>2. Booth computer:</b> click in the Terminal window, press Ctrl + C, wait for the line about the session log (below), then close the window. <b>3. X32:</b> turn the board off as you normally would.</p>
 <p>After a service, the file <code>logs/changes.jsonl</code> in the project folder lists everything the app did, with times.</p>
-<p>The line about the session log appears within about 30 seconds. <i>Uploaded the session log</i> means it was sent. If it could not be sent, you don't need to do anything: it goes the next time the app closes.</p>
+<p>The line about the session log appears within about 30 seconds. <i>Uploaded the session log</i> means it was sent. If it could not be sent, you don't need to do anything, unless it says the logs key was refused: then run <code>./setup.sh</code> (Part E). The log goes the next time the app closes.</p>
 
 <h2>Part D. Getting a new version</h2>
 <p>While the app is stopped, on the booth computer:</p>
@@ -152,7 +152,7 @@ git pull
 <tr><td><i>Lost contact with the app</i> on the iPad</td><td>The app stopped or the computer went to sleep. Start it again (Part B, step 2) and check Part A, step 6.</td></tr>
 <tr><td><i>Could not start audio</i></td><td>Plug the microphone in, then run <code>./start.sh</code> again. To see the microphones the computer can use, type <code>source .venv/bin/activate</code> and then <code>python -m app.main --devices</code>.</td></tr>
 <tr><td>Microphone overloaded</td><td>The room mic is too loud for the computer. Turn down its input level in the computer's Sound settings (not on the X32).</td></tr>
-<tr><td><i>The board didn't take that change</i></td><td>The board did not do what you asked. Check the board itself and make the change there. Tell whoever looks after the app what the message said.</td></tr>
+<tr><td><i>The board didn't take that change</i></td><td>The board did not do what you asked. Check the board itself and make the change there. The message is kept under <b>What happened</b> on the Dashboard. Tell whoever looks after the app what the message said.</td></tr>
 <tr><td><i>Waiting for the spectrum</i> under <b>Show spectrum</b></td><td>Some consoles only send the spectrum while their RTA screen is turned on. Turn it on at the board, and tell whoever looks after the app if it still does not appear.</td></tr>
 <tr><td><i>Enter the PIN to do that</i></td><td>Ask whoever ran the setup for the PIN. To change it, run <code>./setup.sh</code>.</td></tr>
 <tr><td><i>Couldn't upload the session log ... it will be sent next time</i></td><td>Usually no internet. Nothing is lost.</td></tr>

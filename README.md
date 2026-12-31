@@ -84,9 +84,9 @@ Files that have been sent are deleted from the booth computer after 60 days. Fil
 
 The Dashboard judges about the last 30 seconds of sound, not the last moment, and compares it with the balance of a typical live mix (more low end, a softer top). So one loud hit or a quiet bar does not light it up.
 
-- After the sound starts, the headline says **Listening** until it has heard a full 30 seconds. No tone advice comes before that.
-- A pitch range counts as about right until it is more than 6 dB too loud or 8 dB too quiet; then a word appears under its column. Each small box is 2 dB: up to three boxes are green, the fourth amber and the fifth red.
-- A problem has to last 20 seconds before it is suggested.
+- After the sound starts, the headline says **Listening** until it has heard a full 30 seconds, and the boxes stay dark with no words. No tone advice comes before that.
+- A pitch range counts as about right until it is more than 6 dB too loud or 8 dB too quiet; then a word appears under its column. Each small box is 2 dB: above the line up to three boxes are green, the fourth amber and the fifth red; below the line, where more is allowed, four are green and the fifth amber.
+- A tone problem has to last 20 seconds before it is suggested. The **Too loud** warning, when the loudness is calibrated, takes 3 seconds.
 
 The target balance has not been tuned on this room yet. It can be changed with `target_db` in the settings file.
 
@@ -112,7 +112,7 @@ The target balance has not been tuned on this room yet. It can be changed with `
 | **In this bus** (bus) | The channels sent to this bus. Read only. |
 | **Show spectrum** | Points the console's analyser at the selected strip. This pauses the assistant's channel listening. |
 
-**Every change is checked.** A moment after a fader, mute, solo, EQ or compressor change, the app reads the value back. If the console has something else, the page says **The board didn't take that change**, with what was asked and what the console has, and shows the console's value.
+**Every change is checked.** A moment after a fader, mute, solo, EQ or compressor change, the app reads the value back. If the console has something else, the page says **The board didn't take that change**, with what was asked and what the console has, and shows the console's value. That message goes away after a few seconds; it is also kept under **What happened** on the Dashboard.
 
 The PIN and **Hands off** cover everything on this page. Which channels go into a bus is still set on the console, and the assistant never changes a bus.
 
