@@ -1,10 +1,12 @@
 import numpy as np
 
-from ai.advisor import Advisor
+from ai.advisor import TARGET_DB, Advisor
 from audio.bands import BAND_CENTERS, BandAnalyzer, LevelFrame
 from audio.sources import SyntheticSource
 
 SR = 48000
+# The judging these tests were written for, before the live-mix defaults.
+OLD = dict(tolerance_db=5.0, persist_s=10.0, slow_s=4.0)
 
 
 def frames_for(scenario, seconds=40, hop=0.1):
@@ -26,7 +28,7 @@ def frames_for(scenario, seconds=40, hop=0.1):
 
 
 def run(scenario, seconds=40, **kw):
-    adv = Advisor(**kw)
+    adv = Advisor(**{**OLD, **kw})
     last = []
     for t, frame in frames_for(scenario, seconds):
         last = adv.update(frame, t)
@@ -63,7 +65,7 @@ def test_boomy_room_flags_low_end():
 
 
 def test_issue_must_persist_before_it_is_reported():
-    adv = Advisor(persist_s=10.0)
+    adv = Advisor(**OLD)
     out_early = []
     for t, frame in frames_for("muddy", seconds=6):
         out_early = adv.update(frame, t)
@@ -94,7 +96,7 @@ def test_loudness_ignored_when_no_limit_set():
 
 
 def test_issue_clears_when_room_recovers():
-    adv = Advisor(persist_s=5.0)
+    adv = Advisor(**{**OLD, "persist_s": 5.0})
     t_end = 0.0
     for t, frame in frames_for("muddy", seconds=25):
         out = adv.update(frame, t)
@@ -118,10 +120,64 @@ def test_synthetic_balanced_room_matches_advisor_target():
 
 
 def test_room_is_only_declared_settled_after_listening_long_enough():
-    adv = Advisor(persist_s=10.0)
+    adv = Advisor(**OLD)
     flags = []
     for t, frame in frames_for("balanced", seconds=14):
         adv.update(frame, t)
         flags.append((t, adv.analysis.settled))
     assert not any(settled for t, settled in flags if t < 9.9)
     assert flags[-1][1] is True
+
+
+def made_frame(extra=None, silent=False):
+    """A balanced-room LevelFrame, with extra dB on the named bands."""
+    extra = extra or {}
+    bands = [-35.0 + TARGET_DB[i] + extra.get(c, 0.0) for i, c in enumerate(BAND_CENTERS)]
+    level = -90.0 if silent else -28.0
+    return LevelFrame(rms_dbfs=level, a_weighted_dbfs=level, peak_dbfs=level + 12.0,
+                      clipped=False, bands_db=bands)
+
+
+def feed(adv, start, seconds, hop=0.1, **kw):
+    """Feed one kind of frame on a fake clock; yields (time, suggestions)."""
+    for n in range(round(seconds / hop)):
+        t = start + n * hop
+        yield t, adv.update(made_frame(**kw), t)
+
+
+def test_one_loud_bar_does_not_flag_a_band():
+    adv = Advisor()
+    for start, seconds, extra in [(0.0, 30.0, None), (30.0, 3.0, {125: 10.0}), (33.0, 40.0, None)]:
+        for _, out in feed(adv, start, seconds, extra=extra):
+            assert out == []
+            assert all(b.state != "high" for b in adv.analysis.bands)
+
+
+def test_lasting_mud_is_still_suggested():            # Review Focus 4
+    adv = Advisor()
+    first = next((t for t, out in feed(adv, 0.0, 60.0, extra={250: 10.0})
+                  if "eq:250:cut" in ids(out)), None)
+    assert first is not None and first >= 20.0
+
+
+def test_simulated_muddy_room_is_suggested_within_a_minute():
+    adv = Advisor()
+    first = next((t for t, frame in frames_for("muddy", seconds=60)
+                  if "eq:250:cut" in ids(adv.update(frame, t))), None)
+    assert first is not None and first >= 20.0
+
+
+def test_listening_until_a_full_window_after_silence():   # Review Focus 3
+    adv = Advisor()
+    list(feed(adv, 0.0, 40.0))
+    assert adv.analysis.settled is True
+    list(feed(adv, 40.0, 5.0, silent=True))
+    assert adv.analysis.settled is False
+    for t, _ in feed(adv, 45.0, 31.1):
+        if t - 45.0 <= 29.0:
+            assert adv.analysis.settled is False
+    assert adv.analysis.settled is True
+
+
+def test_default_target_is_the_live_mix_curve():
+    assert Advisor().target_db == [3.0, 3.0, 2.0, 1.0, 0.0, -2.0, -4.5, -8.0]
