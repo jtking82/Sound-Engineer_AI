@@ -59,6 +59,7 @@ class ChannelHelp:
         self._fresh: dict[int, float] = {}  # leader -> Start fresh offer ends
         self._forgot_at: dict[int, float] = {}
         self._hand_logged: dict[int, float] = {}
+        self._found: set[str] = set()  # findings already in the session log
         self._list_dirty = True
         self._hands_off_sent = False
         self._hands_off_lock = threading.Lock()
@@ -237,6 +238,9 @@ class ChannelHelp:
             if now - self._forgot_at.get(n, -1e9) < margin:
                 return  # partly heard before the last change
             self.judge.add(n, reading)
+            self.engine.session_log.record(
+                "channel_visit", n=n, kind=self.channels.helped_kind(n),
+                bands=[round(float(v), 1) for v in reading], quiet=self.judge.quiet(n))
 
     def _visit_list(self) -> list[int]:
         if self.engine.mode == "monitor":  # Watch writes nothing, not even the analyser source
@@ -271,6 +275,7 @@ class ChannelHelp:
 
     def findings(self, now: float) -> list[Suggestion]:
         out: list[Suggestion] = []
+        heard: dict[str, dict] = {}
         for entry in self.channels.entries():
             n = entry.n
             kind = self.channels.helped_kind(n)
@@ -295,11 +300,16 @@ class ChannelHelp:
                 detail = (f"The console's analyser hears {label} about {abs(found.dev_db):.0f} dB "
                           f"quieter than expected around {where}. Suggest a small boost at {where} "
                           f"on this channel.")
+            sid = f"ch{n}:{'cut' if delta < 0 else 'boost'}{hz}"
+            heard[sid] = {"n": n, "kind": kind, "centre_hz": hz, "delta_db": delta, "word": found.word}
             out.append(Suggestion(
-                id=f"ch{n}:{'cut' if delta < 0 else 'boost'}{hz}", kind="eq", severity="notice",
+                id=sid, kind="eq", severity="notice",
                 title=f"{label}: too {found.word.lower()} around {where}", detail=detail,
                 target=f"ch:{n}", param="eq", centre_hz=hz, delta_db=delta,
             ))
+        for sid in heard.keys() - self._found:
+            self.engine.session_log.record("channel_finding", **heard[sid])
+        self._found = set(heard)
         return out
 
     def _preset_offer(self, n: int, inst: Instrument, label: str, now: float) -> Optional[Suggestion]:
@@ -387,6 +397,8 @@ class ChannelHelp:
                     return False, "This starting EQ goes past the safe limits, so it can't be applied."
             for w in writes:
                 client.set(w.address, w.raw)
+                eng._record_change("approved", w.address, f"{self.label(n)} EQ", w.before_raw, w.raw,
+                                   "Starting EQ")
                 if w.kind == "gain":
                     eng.guard.commit(w.address, eq_gain_to_db(w.before_raw), float(w.before_raw),
                                      eq_gain_to_db(w.raw), now)
@@ -436,6 +448,9 @@ class ChannelHelp:
             else:
                 person = guard.note_external_setting(address, raw, now)
             if person:
+                value = round(eq_gain_to_db(raw), 2) if tail.endswith("/g") else raw
+                self.engine.session_log.record("hand_change", address=address,
+                                               label=f"{self.label(n)} EQ", value=value)
                 self.hand_change(n, now, announce=True)
 
     def hand_change(self, n: int, now: float, announce: bool = False) -> None:

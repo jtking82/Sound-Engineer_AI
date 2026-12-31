@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import subprocess
 import sys
 import tempfile
 import time
@@ -100,6 +101,22 @@ def apply_setup_options(args, parser) -> bool:
     return True
 
 
+def open_session_log(folder: Path, settings, simulated: bool):
+    """Start this run's session log. Returns it and the handler that feeds it warnings."""
+    from app.session_log import SessionLog, install_log_handler
+
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).resolve().parent.parent,
+            capture_output=True, text=True, timeout=5, check=True).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        commit = None
+    session_log = SessionLog(folder)
+    public = {k: v for k, v in settings.to_dict().items() if k not in ("access_pin", "x32_host")}
+    session_log.record("start", app=commit, simulated=simulated, settings=public)
+    return session_log, install_log_handler(session_log)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.main", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -156,17 +173,24 @@ def main(argv: list[str] | None = None) -> int:
         # Practice settings and channel list live in a throwaway folder, so real ones are never touched.
         config_path = Path(tempfile.mkdtemp(prefix="church-sound-ai-")) / "settings.json"
         settings = Settings(x32_host=console.host, mode="suggest").validate()
+        session_log, log_handler = open_session_log(config_path.parent / "sessions", settings, True)
         engine = Engine(settings, source, x32_port=console.port, simulated=True,
-                        channels_file=config_path.parent / "channels.json")
+                        channels_file=config_path.parent / "channels.json", session_log=session_log)
     else:
         from audio.sources import MicSource
 
         settings = settings_store.load()
         source = MicSource(device=settings.mic_device)
-        log_file = Path(__file__).resolve().parent.parent / "logs" / "changes.jsonl"
+        logs = Path(__file__).resolve().parent.parent / "logs"
         from app.pco_settings import load_pco_settings
 
-        engine = Engine(settings, source, change_log=log_file, pco=load_pco_settings())
+        session_log, log_handler = open_session_log(logs / "sessions", settings, False)
+        engine = Engine(settings, source, change_log=logs / "changes.jsonl", pco=load_pco_settings(),
+                        session_log=session_log)
+
+    def end_session() -> None:
+        logging.getLogger().removeHandler(log_handler)
+        session_log.close()
 
     port = args.port or settings.port
     try:
@@ -174,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as error:
         print(f"Could not start the web page on port {port}: {error}", file=sys.stderr)
         print("Another copy may already be running. Try --port 8081.", file=sys.stderr)
+        end_session()
         return 1
 
     try:
@@ -181,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:  # most often: no microphone / audio library missing
         print(f"Could not start audio: {error}", file=sys.stderr)
         print("Check the microphone is plugged in, or run with --simulate to practise.", file=sys.stderr)
+        end_session()
         return 1
     server.start()
 
@@ -203,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         engine.stop()
         for step in cleanup:
             step()
+        end_session()
     return 0
 
 

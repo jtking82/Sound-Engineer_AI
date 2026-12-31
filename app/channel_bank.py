@@ -157,6 +157,17 @@ def value_text(param: str, raw) -> str:
     return f"{xc.float_to_log(raw, 5.0, 4000.0):.0f} ms"  # dyn_release
 
 
+def log_value(param: str, raw):
+    """A raw value for the session log: dB for faders and EQ gains, plain words otherwise."""
+    if raw is None:
+        return None
+    if param == "fader":
+        return round(fader_to_db(raw), 2)
+    if param.endswith("_g"):
+        return round(eq_gain_to_db(raw), 2)
+    return value_text(param, raw)
+
+
 class ChannelBank:
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
@@ -406,6 +417,7 @@ class ChannelBank:
                  "board": value_text(check["param"], reply[0]), "time": time.time()}
         with self._check_lock:
             self._refused.appendleft(entry)
+        self.engine.session_log.record("refused", **{k: entry[k] for k in ("address", "label", "asked", "board")})
         self.engine._event(
             f"The board didn't take a change to {entry['label']} "
             f"(asked {entry['asked']}, board has {entry['board']}).", "warning",
@@ -447,6 +459,7 @@ class ChannelBank:
             return False, str(error)
         address = base + tail
         label = f"{short} {control_name(param)}"
+        before = self._raw(address)
         if target == "channel" and (param == "eq_on" or param.startswith("eq")):
             # A person's EQ change here is a hand change, like one on the board. The
             # channel (and its partner) is held first, so Auto can't move it meanwhile.
@@ -460,6 +473,8 @@ class ChannelBank:
                     eng.guard.manual_setting(address, osc_value, now)
         else:
             self._write_checked(address, osc_value, param, label)
+        eng.session_log.record("change", origin="mixer", address=address, label=label, reason="Mixer page",
+                               before=log_value(param, before), after=log_value(param, osc_value))
 
         if target in ("main", "stream") and param == "fader":
             now = self._clock()
@@ -525,6 +540,9 @@ class ChannelBank:
                                f"from where it started.")
             self._gain_unlocked_until = now + GAIN_UNLOCK_SECONDS  # using it keeps it unlocked
             self.client.set(route.gain_address, float(xc.lin_to_float(new_db, xc.GAIN_MIN_DB, xc.GAIN_MAX_DB)))
+            self.engine.session_log.record(
+                "change", origin="mixer", address=route.gain_address, label=f"Ch {n} preamp gain",
+                before=round(current_db, 2), after=round(new_db, 2), reason="Mixer page")
 
         confirmed = self.client.get_float(route.gain_address, timeout=0.6)
         name = (self.client.cached(f"{xc.ch(n)}/config/name") or ("",))[0]
