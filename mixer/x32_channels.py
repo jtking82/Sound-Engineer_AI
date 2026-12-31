@@ -17,6 +17,8 @@ from mixer.x32_values import db_to_eq_gain, db_to_fader, eq_gain_to_db, fader_to
 
 CHANNELS = range(1, 33)
 EQ_BANDS = range(1, 5)  # channels have four EQ bands (buses have six)
+BUSES = range(1, 17)
+BUS_EQ_BANDS = range(1, 7)
 
 COLOR_NAMES = ["off", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
 EQ_TYPES = ["Low cut", "Low shelf", "Parametric", "Vintage", "High shelf", "High cut"]
@@ -127,6 +129,27 @@ def ch(n: int) -> str:
     return f"/ch/{n:02d}"
 
 
+def bus(n: int) -> str:
+    return f"/bus/{n:02d}"
+
+
+# Solo switches are numbered across the whole console: channels first, buses from 49.
+_SOLO = {"channel": (CHANNELS, 0), "bus": (BUSES, 48)}
+
+
+def solo_address(kind: str, n: int) -> str:
+    numbers, before = _SOLO.get(kind, (range(0), 0))
+    if isinstance(n, bool) or n not in numbers:
+        raise ParamError("That solo switch does not exist.")
+    return f"/-stat/solosw/{before + n:02d}"
+
+
+def send_addresses(ch_n: int, bus_n: int) -> tuple[str, str]:
+    """A channel's send to a bus: (on switch, level). The level uses the fader scale."""
+    base = f"{ch(ch_n)}/mix/{bus_n:02d}"
+    return f"{base}/on", f"{base}/level"
+
+
 def lowcut_to_float(hz: float) -> float:
     return log_to_float(hz, LOWCUT_MIN_HZ, LOWCUT_MAX_HZ)
 
@@ -201,7 +224,7 @@ def eq_addresses(n: int) -> list[str]:
 
 # ----------------------------------------------------------------------------- controls
 
-_EQ_PARAM = re.compile(r"^eq([1-4])_(f|g|q)$")
+_EQ_PARAM = re.compile(r"^eq([1-9])_(f|g|q)$")
 _EQ_TYPE_PARAM = re.compile(r"^eq([1-4])_type$")
 
 
@@ -228,7 +251,7 @@ def _in_range(value, lo: float, hi: float, name: str) -> float:
     return number
 
 
-def encode(param: str, value, fader_ceiling_db: float = 5.0) -> tuple[str, object]:
+def encode(param: str, value, fader_ceiling_db: float = 5.0, bands: int = 4) -> tuple[str, object]:
     """A control name and friendly value to (address below /ch/NN or a bus, OSC value)."""
     if param == "fader":
         db = min(max(_number(value), -90.0), fader_ceiling_db)
@@ -240,7 +263,7 @@ def encode(param: str, value, fader_ceiling_db: float = 5.0) -> tuple[str, objec
     if param == "eq_on":
         return "/eq/on", 1 if bool(value) else 0
     match = _EQ_PARAM.match(param)
-    if match:
+    if match and int(match.group(1)) <= bands:
         band, kind = match.group(1), match.group(2)
         if kind == "f":
             hz = _in_range(value, 20, 20000, "Frequency")
@@ -291,8 +314,10 @@ CHANNEL_ONLY_PARAMS = {"pan", "eq_on", "dyn_on", "dyn_thr", "dyn_ratio", "dyn_kn
                        "dyn_mgain", "dyn_attack", "dyn_release"}
 
 
-def is_valid_param(param: str) -> bool:
-    return param in FADER_PARAMS or param in CHANNEL_ONLY_PARAMS or bool(_EQ_PARAM.match(param))
+def is_valid_param(param: str, bands: int = 4) -> bool:
+    match = _EQ_PARAM.match(param)
+    return (param in FADER_PARAMS or param in CHANNEL_ONLY_PARAMS
+            or bool(match) and int(match.group(1)) <= bands)
 
 
 # ----------------------------------------------------------------------------- reading

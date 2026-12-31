@@ -220,6 +220,58 @@ class SafetyGuard:
             self._original_raw[address] = raw
             self._last_set_raw[address] = raw
 
+    def record(self, address: str) -> tuple:
+        """What the guard would put back, and measures its limits from, for one control."""
+        return tuple(store.get(address) for store in self._records())
+
+    def _records(self) -> tuple[dict, ...]:
+        return (self._baseline_db, self._original_raw, self._last_set_db, self._last_set_raw)
+
+    def note_refused(self, address: str, raw: float, db: Optional[float] = None,
+                     before: Optional[tuple] = None, ours: Optional[tuple] = None) -> None:
+        """The console did not take a person's write: its value, not ours, is what is there.
+
+        ``db`` is given for the dB controls. Without the new seen value, the read-back's
+        own reply would look like someone changing it back by hand.
+
+        ``before`` and ``ours`` are :meth:`record` from either side of noting the write,
+        for when nothing of it reached the console: the old record is put back, unless
+        something has changed it since. Without ``before`` the console's value is a
+        person's (an earlier value of a sweep) and is the new starting point.
+        """
+        if db is None:
+            self._seen_raw[address] = raw
+        else:
+            self._seen_db[address] = db
+        if before is None:
+            if db is None and address in self._last_set_raw:
+                self._original_raw[address] = raw
+                self._last_set_raw[address] = raw
+            elif db is not None and address in self._baseline_db:
+                self._baseline_db[address] = db
+                self._original_raw[address] = raw
+                self._last_set_db[address] = db
+            return
+        if self.record(address) != ours:
+            return
+        for store, value in zip(self._records(), before):
+            if value is None:
+                store.pop(address, None)
+            else:
+                store[address] = value
+
+    def held_until(self, scope: str) -> Optional[float]:
+        return self._hold_until.get(scope)
+
+    def release_hold(self, scope: str, ours: float, before: Optional[float]) -> None:
+        """Undo a hold that a refused write started, unless something has extended it since."""
+        if self._hold_until.get(scope) != ours:
+            return
+        if before is None:
+            self._hold_until.pop(scope, None)  # another thread may have cleared it
+        else:
+            self._hold_until[scope] = before
+
     def hold(self, scope: str, now: float) -> None:
         """Pause automatic changes to a mix, e.g. 'ch/08'."""
         self._hold_until[scope] = now + self.limits.external_hold_s

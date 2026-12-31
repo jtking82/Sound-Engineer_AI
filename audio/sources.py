@@ -54,6 +54,15 @@ class MicSource:
             pass
         return self.sample_rate
 
+    def device_name(self) -> Optional[str]:
+        """The name of the input this records from, or None if it can't be told."""
+        try:
+            import sounddevice as sd
+
+            return str(sd.query_devices(self.device, kind="input")["name"])
+        except Exception:
+            return None
+
     def start(self, callback: BlockCallback) -> None:
         import sounddevice as sd
 
@@ -81,7 +90,7 @@ class MicSource:
 # deliberately the same curve the advisor treats as its target, so the
 # synthetic scenarios are "a well-balanced room plus one specific problem".
 # (tests/test_advisor.py checks the two stay in sync.)
-BALANCED_TILT = [2.0, 2.0, 1.0, 0.0, 0.0, -2.0, -4.0, -7.0]
+BALANCED_TILT = [3.0, 3.0, 2.0, 1.0, 0.0, -2.0, -4.5, -8.0]
 
 
 def _tilt(**extra: float) -> list[float]:

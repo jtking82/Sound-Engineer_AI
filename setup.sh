@@ -41,8 +41,15 @@ if [ ${#args[@]} -gt 0 ]; then
     echo "That answer was not accepted. Run ./setup.sh again."; exit 1; }
 fi
 
+# Adds lines to .env (readable only by you) without changing what is already there.
+save_env() {
+  if [ -s .env ] && [ -n "$(tail -c1 .env)" ]; then echo >> .env; fi
+  ( umask 177; printf '%s\n' "$@" >> .env )
+  chmod 600 .env   # an existing .env keeps its old permissions otherwise
+}
+
 # Planning Center (optional). The login is typed hidden and saved only in the local .env file.
-if [ ! -f .env ]; then
+if ! grep -qs '^PCO_APP_ID=' .env; then
   echo
   read -r -p "Connect Planning Center now? (y/N): " answer
   if [ "$answer" = "y" ] || [ "$answer" = "Y" ]; then
@@ -51,14 +58,40 @@ if [ ! -f .env ]; then
     read -r -s -p "Secret (hidden): " pco_secret; echo
     read -r -p "Service type name (blank = Weekend Experience): " pco_type
     if [ -n "$pco_id" ] && [ -n "$pco_secret" ]; then
-      ( umask 177; printf 'PCO_APP_ID=%s\nPCO_SECRET=%s\nPCO_SERVICE_TYPE=%s\n' \
-          "$pco_id" "$pco_secret" "${pco_type:-Weekend Experience}" > .env )
+      save_env "PCO_APP_ID=$pco_id" "PCO_SECRET=$pco_secret" \
+        "PCO_SERVICE_TYPE=${pco_type:-Weekend Experience}"
       echo "Saved to .env on this computer only. It is never uploaded."
     else
       echo "Skipped: both the ID and the Secret are needed. Run ./setup.sh again, or copy .env.example to .env."
     fi
     unset pco_id pco_secret
   fi
+fi
+
+# Session logs (optional). The key is typed hidden and saved only in the local .env file.
+echo
+if grep -qs '^LOGS_TOKEN=.' .env; then
+  read -r -p "A logs key is saved. Enter a new one? (y/N): " answer
+else
+  read -r -p "Send session logs to the private logs repository? (y/N): " answer
+fi
+if [ "$answer" = "y" ] || [ "$answer" = "Y" ]; then
+  echo "Make a key at github.com: Settings, Developer settings, Personal access tokens,"
+  echo "Fine-grained tokens, Generate new token."
+  echo "  Repository access: Only select repositories: jtking82/sound-assistant-logs"
+  echo "  Permissions: Contents: Read and write"
+  echo "  Expiration: the longest offered. These keys run out, so if uploads stop,"
+  echo "  run ./setup.sh again to enter a new key."
+  echo "Copy the token and paste it here."
+  read -r -s -p "Token (hidden): " logs_token; echo
+  if [ -n "$logs_token" ]; then
+    # The last line wins, so a new key simply goes after the old one.
+    save_env "LOGS_REPO=jtking82/sound-assistant-logs" "LOGS_TOKEN=$logs_token"
+    echo "Saved. The log is sent each time the app closes."
+  else
+    echo "Skipped: nothing was pasted. Run ./setup.sh again when you have the token."
+  fi
+  unset logs_token
 fi
 
 echo

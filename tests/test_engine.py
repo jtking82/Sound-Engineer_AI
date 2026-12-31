@@ -26,7 +26,7 @@ def wait_for(condition, timeout=20.0, step=0.1):
 
 
 class Rig:
-    def __init__(self, scenario="muddy", **overrides):
+    def __init__(self, scenario="muddy", session_log=None, **overrides):
         self.engine = self.room = None
         self.sim = X32Simulator().start()
         try:  # a rig that fails to start must not leave its threads running
@@ -39,7 +39,7 @@ class Rig:
             settings.update(overrides)
             self.engine = Engine(
                 Settings(**settings), self.source, x32_port=self.sim.port,
-                simulated=True, advisor_overrides=FAST,
+                simulated=True, advisor_overrides=FAST, session_log=session_log,
             )
             self.engine.start()
             if self.engine.client is not None:  # (tests may deliberately configure no console)
@@ -393,3 +393,10 @@ def test_a_failed_automatic_channel_write_is_logged_and_the_tick_goes_on(tmp_pat
     engine.tick()
     assert "network down" in caplog.text
     assert engine._proposals == [{"id": "ch9:cut125", "_channel": 9}]  # cleaned up as usual
+
+
+def test_the_snapshot_says_when_the_room_has_been_heard_long_enough(make_rig):
+    rig = make_rig("balanced")
+    assert wait_for(lambda: rig.engine.snapshot()["audio"]["bands"])
+    assert rig.engine.snapshot()["audio"]["settled"] is False
+    assert wait_for(lambda: rig.engine.snapshot()["audio"]["settled"], 20)

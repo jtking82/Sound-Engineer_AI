@@ -268,3 +268,15 @@ def test_types_and_switches_still_compare_exactly():
     assert g.note_external_setting("/ch/05/eq/2/type", 3, now=1)
     g.commit_setting("/ch/05/eq/on", 0, 1, now=2)
     assert g.note_external_setting("/ch/05/eq/on", 0, now=3)
+
+
+def test_releasing_a_hold_another_thread_has_just_cleared():
+    guard = SafetyGuard()
+
+    class Cleared(dict):  # cleared between the look and the removal
+        def get(self, key, default=None):
+            return self.pop(key, default)
+
+    guard._hold_until = Cleared({"ch/01": 5.0})
+    guard.release_hold("ch/01", 5.0, None)
+    assert guard.held_until("ch/01") is None

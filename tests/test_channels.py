@@ -197,3 +197,32 @@ def test_eq_addresses_cover_the_strip():
     a = c.eq_addresses(5)
     assert a[0] == "/ch/05/eq/on" and a[-2:] == ["/ch/05/preamp/hpon", "/ch/05/preamp/hpf"]
     assert len(a) == 1 + 16 + 2
+
+
+# --------------------------------------------------------------------- buses, solo and sends
+
+
+def test_bus_and_send_addresses():
+    assert list(c.BUSES) == list(range(1, 17)) and list(c.BUS_EQ_BANDS) == [1, 2, 3, 4, 5, 6]
+    assert c.bus(3) == "/bus/03"
+    assert c.send_addresses(9, 2) == ("/ch/09/mix/02/on", "/ch/09/mix/02/level")
+
+
+def test_solo_numbering():
+    assert c.solo_address("channel", 5) == "/-stat/solosw/05"
+    assert c.solo_address("channel", 32) == "/-stat/solosw/32"
+    assert c.solo_address("bus", 1) == "/-stat/solosw/49"
+    assert c.solo_address("bus", 3) == "/-stat/solosw/51"
+    assert c.solo_address("bus", 16) == "/-stat/solosw/64"
+    for kind, n in (("bus", 17), ("bus", 0), ("channel", 33), ("channel", True), ("main", 1)):
+        with pytest.raises(c.ParamError):
+            c.solo_address(kind, n)
+
+
+def test_bus_eq_has_six_bands():
+    assert c.encode("eq6_g", -2, 5.0, bands=6)[0] == "/eq/6/g"
+    assert c.is_valid_param("eq6_g", bands=6)
+    assert not c.is_valid_param("eq6_g")
+    assert not c.is_valid_param("eq7_g", bands=6)
+    with pytest.raises(c.ParamError):
+        c.encode("eq5_g", -2, 5.0)

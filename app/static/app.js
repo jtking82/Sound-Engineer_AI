@@ -133,7 +133,7 @@ function render(s) {
   $("#level-unit").textContent = s.audio.level_db == null ? "" :
     s.audio.unit + (s.audio.level_limit_db ? ", limit " + s.audio.level_limit_db : ", loudness limit is off");
 
-  section("ladder", s.audio.bands.map((b) => [b.hz, Math.round(b.dev_db / 2), b.state]).concat(s.audio.tolerance_db),
+  section("ladder", s.audio.bands.map((b) => [b.hz, Math.round(b.dev_db / 2), b.state]).concat(s.audio.tolerance_db, s.audio.settled),
     () => renderLadder(s.audio));
   section("modes", s.mode, () => {
     document.querySelectorAll("#modes button").forEach((b) =>
@@ -158,7 +158,9 @@ function render(s) {
 
 function renderLadder(audio) {
   const SEGMENTS = 5, STEP_DB = 2, tol = audio.tolerance_db;
-  const colour = (n) => (n * STEP_DB <= tol ? "good" : n * STEP_DB <= tol + 3 ? "warn" : "bad");
+  // Too little is allowed 2 dB more than too much, as the advisor counts it.
+  const colour = (n, limit) => (n * STEP_DB <= limit ? "good" : n * STEP_DB <= limit + 3 ? "warn" : "bad");
+  const judged = audio.settled !== false;   // until a full window is heard: no colours, no words
   const ladder = $("#ladder");
   ladder.replaceChildren();
   if (!audio.bands.length) {
@@ -168,22 +170,24 @@ function renderLadder(audio) {
   }
   ladder.style.display = "";
   for (const band of audio.bands) {
-    const lit = Math.min(SEGMENTS, Math.floor((Math.abs(band.dev_db) + 1) / STEP_DB));
+    const lit = judged ? Math.min(SEGMENTS, Math.floor((Math.abs(band.dev_db) + 1) / STEP_DB)) : 0;
     const up = band.dev_db > 0;
     const segment = (n, isUp) => el("div", { class: "seg" + (isUp ? "" : " down") +
-      (n <= lit && up === isUp ? " " + colour(n) : "") });
+      (n <= lit && up === isUp ? " " + colour(n, isUp ? tol : tol + 2) : "") });
     const ups = [];
     for (let n = SEGMENTS; n >= 1; n--) ups.push(segment(n, true));
     const downs = [];
     for (let n = 1; n <= SEGMENTS; n++) downs.push(segment(n, false));
-    const sentence = band.state === "ok"
+    const word = judged ? band.word : "";
+    const sentence = !judged ? band.label + ": listening" : band.state === "ok"
       ? band.label + " is about right"
       : band.label + " has too " + (band.state === "high" ? "much" : "little") + " (" + band.word.toLowerCase() + ")";
     ladder.append(el("div", { class: "col", role: "img", "aria-label": sentence },
       ups, el("div", { class: "mid" }), downs,
       el("div", { class: "name", text: band.label }),
-      el("div", { class: "word", text: band.word })));
+      el("div", { class: "word", text: word })));
   }
+  if (!judged) ladder.append(el("p", { class: "ladder-wait", text: "Listening\u2026" }));   // over the columns, so nothing moves
 }
 
 function renderSuggestions(s) {

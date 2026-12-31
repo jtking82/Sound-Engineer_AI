@@ -10,8 +10,9 @@ console. It understands only what this project uses:
 * ``/meters``      -> streams live level and spectrum frames in the console's real
                       byte format (see mixer/x32_meters.py); ``/renew`` keeps them going
 
-It has 32 named channels, the preamp, routing and channel link tables, and channel
-low cut, four-band EQ and compressor settings, so the Mixer page can be developed without a console.
+It has 32 named channels, the preamp, routing and channel link tables, channel
+low cut, four-band EQ and compressor settings, 16 buses with the channels' sends to
+them, and the solo switches, so the Mixer page can be developed without a console.
 
 Run it on its own with ``python -m mixer.x32_simulator`` and point the app at
 127.0.0.1 to try things out.
@@ -90,8 +91,45 @@ def channel_state(routing: tuple[int, int, int, int]) -> dict[str, Any]:
     return state
 
 
+# The church uses its first buses as groups: name, console colour, the channels sent to it.
+BUS_GROUPS = [("TRACKS", 4, range(18, 21)), ("DRUMS", 1, range(9, 16)),
+              ("VOCALS", 3, range(2, 5)), ("BAND", 2, range(5, 9))]
+
+
+def bus_state() -> dict[str, Any]:
+    """Sixteen buses, every channel's send to each of them, and the solo switches."""
+    state: dict[str, Any] = {}
+    for m in range(1, 17):
+        base = f"/bus/{m:02d}"
+        name, color, members = BUS_GROUPS[m - 1] if m <= len(BUS_GROUPS) else ("", 0, ())
+        state[f"{base}/config/name"] = name
+        state[f"{base}/config/color"] = color
+        state[f"{base}/mix/fader"] = 0.75  # 0 dB
+        state[f"{base}/mix/on"] = 1
+        state[f"{base}/eq/on"] = 1
+        for band, hz in enumerate(DEFAULT_EQ_HZ, start=1):
+            state[f"{base}/eq/{band}/type"] = PEQ
+            state[f"{base}/eq/{band}/f"] = hz_to_eq_freq(hz)
+            state[f"{base}/eq/{band}/g"] = 0.5
+            state[f"{base}/eq/{band}/q"] = 0.5
+        state[f"{base}/dyn/on"] = 0
+        state[f"{base}/dyn/thr"] = 0.5
+        state[f"{base}/dyn/ratio"] = 6
+        state[f"{base}/dyn/knee"] = 0.4
+        state[f"{base}/dyn/mgain"] = 0.0
+        state[f"{base}/dyn/attack"] = 0.1
+        state[f"{base}/dyn/release"] = 0.5
+        for n in range(1, 33):
+            state[f"/ch/{n:02d}/mix/{m:02d}/on"] = 1 if n in members else 0
+            state[f"/ch/{n:02d}/mix/{m:02d}/level"] = 0.75 if n in members else 0.0
+    for n in range(1, 81):
+        state[f"/-stat/solosw/{n:02d}"] = 0
+    return state
+
+
 def default_state(routing: tuple[int, int, int, int] = (0, 1, 2, 3)) -> dict[str, Any]:
     state: dict[str, Any] = channel_state(routing)
+    state.update(bus_state())
     bases = ["/main/st"] + [f"/mtx/{n:02d}" for n in range(1, 7)]
     for base in bases:
         state[f"{base}/mix/fader"] = 0.75  # 0 dB
@@ -139,6 +177,7 @@ class X32Simulator:
         routing: tuple[int, int, int, int] = (0, 1, 2, 3),
         meter_forms: tuple[str, ...] = ("s", "si", "siii"),
         stepped: bool = False,
+        ignore_writes: tuple[str, ...] = (),
     ) -> None:
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind((host, port))
@@ -151,6 +190,8 @@ class X32Simulator:
             self.state = {a: console_step(a, v) for a, v in self.state.items()}
         self.received: list[tuple[str, tuple]] = []  # log of writes, for tests
         self.meter_requests: list[tuple] = []  # log of /meters requests, for tests
+        # Writes to addresses starting with any of these are dropped, like a board refusing them.
+        self.ignore_writes = tuple(ignore_writes)
         self.meter_forms = meter_forms  # which /meters argument layouts this "console" accepts
         self.channel_tone: dict[int, dict[int, float]] = {}  # channel -> {octave centre Hz: dB}
         self._subscribers: dict[tuple, float] = {}
@@ -216,6 +257,8 @@ class X32Simulator:
                             sub[0] = time.monotonic() + METER_SECONDS
             return
         if params:
+            if address.startswith(self.ignore_writes):
+                return
             if self.stepped:
                 params = (console_step(address, params[0]),) + tuple(params[1:])
             with self._lock:
@@ -310,7 +353,7 @@ class X32Simulator:
                 base = f"/mtx/{m:02d}/mix"
                 gain = 10.0 ** (fader_to_db(state[f"{base}/fader"]) / 20.0) if state[f"{base}/on"] else 0.0
                 matrices.append(main * gain)
-            values = [0.0] * 16 + matrices + [main, main, main] + [1.0] * 24
+            values = [self._bus_amplitude(m, state, t) for m in range(1, 17)] + matrices + [main, main, main] + [1.0] * 24
             return encode_floats(values)
         # /meters/15: the real-time analyser
         source = int(state.get("/-prefs/rta/source", 72))
@@ -320,6 +363,19 @@ class X32Simulator:
             level = -14.0 if source in (72, 73) else 0.0
             db = [-42.0 - 3.5 * math.log2(f / 200.0) + (level + 14.0) * 0.5 for f in RTA_FREQS]
         return encode_rta([v + self._rng.uniform(-1.5, 1.5) for v in db])
+
+    def _bus_amplitude(self, m: int, state: dict, t: float) -> float:
+        """Linear level of bus m: the channels sent to it, then its fader and mute."""
+        base = f"/bus/{m:02d}/mix"
+        if not state.get(f"{base}/on"):
+            return 0.0
+        total = 0.0
+        for n in range(1, 33):
+            send = f"/ch/{n:02d}/mix/{m:02d}"
+            if state.get(f"{send}/on") and state.get(f"/ch/{n:02d}/mix/on", 1):
+                gain_db = fader_to_db(state[f"{send}/level"]) + fader_to_db(state[f"/ch/{n:02d}/mix/fader"])
+                total += (self._channel_amplitude(n, state, t) * 10.0 ** (gain_db / 20.0)) ** 2
+        return min(8.0, math.sqrt(total) * 0.5 * 10.0 ** (fader_to_db(state[f"{base}/fader"]) / 20.0))
 
     def _channel_spectrum(self, n: int, state: dict, t: float) -> list[float]:
         """Flat at -40 dB, moved by the input level, the channel's tone and its EQ."""
