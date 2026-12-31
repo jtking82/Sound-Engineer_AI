@@ -393,3 +393,10 @@ def test_a_failed_automatic_channel_write_is_logged_and_the_tick_goes_on(tmp_pat
     engine.tick()
     assert "network down" in caplog.text
     assert engine._proposals == [{"id": "ch9:cut125", "_channel": 9}]  # cleaned up as usual
+
+
+def test_the_snapshot_says_when_the_room_has_been_heard_long_enough(make_rig):
+    rig = make_rig("balanced")
+    assert wait_for(lambda: rig.engine.snapshot()["audio"]["bands"])
+    assert rig.engine.snapshot()["audio"]["settled"] is False
+    assert wait_for(lambda: rig.engine.snapshot()["audio"]["settled"], 20)

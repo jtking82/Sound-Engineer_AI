@@ -946,6 +946,7 @@ class Engine:
                 },
                 "audio": {
                     "signal": analysis.signal,
+                    "settled": analysis.settled,  # until then the page judges nothing
                     "level_db": None if analysis.level_db is None else round(analysis.level_db, 1),
                     "unit": "dB SPL (A)" if calibrated else "dBFS (A), not calibrated",
                     "calibrated": calibrated,
