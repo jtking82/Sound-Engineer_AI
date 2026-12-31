@@ -323,7 +323,7 @@
     const on = (kind, list) => list.filter((d) => shown(`${holdName(kind, d.n)}:solo`, d.solo)).map((d) => ({ kind, n: d.n }));
     return [...on("channel", snap.channels), ...on("bus", snap.buses)];
   }
-  const updateClearSolo = () => { $("#mx-clear-solo").hidden = !soloed().length; };
+  const updateClearSolo = () => { $("#mx-clear-solo").classList.toggle("off", !soloed().length); };
 
   function clearSolo() {
     const targets = soloed();

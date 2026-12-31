@@ -44,6 +44,8 @@
 .layers button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
 .layer-steps button { min-width: 52px; }
 #mx-clear-solo { background: #e8c547; border-color: #e8c547; color: #10141a; }
+/* keeps its space, so soloing never wraps the bar and moves the strips */
+#mx-clear-solo.off { visibility: hidden; }
 
 /* ---------- strips ---------- */
 .board-row { display: flex; align-items: stretch; background: var(--panel); border-radius: 6px; }

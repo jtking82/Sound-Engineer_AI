@@ -104,15 +104,13 @@
 
 
   <main class="mixer" id="view-mixer" role="tabpanel" aria-labelledby="tab-mixer" hidden>
-    <p id="mx-notice" class="notice" role="status" hidden></p>
-
     <section class="board" aria-label="Faders">
       <div class="layer-bar">
         <div id="mx-layers" class="layers" role="group" aria-label="Layers"></div>
         <div class="layer-steps">
           <button type="button" id="mx-prev" aria-label="Previous layer">&#9664;</button>
           <button type="button" id="mx-next" aria-label="Next layer">&#9654;</button>
-          <button type="button" id="mx-clear-solo" hidden>Clear solo</button>
+          <button type="button" id="mx-clear-solo" class="off">Clear solo</button>
         </div>
       </div>
       <div class="board-row">
@@ -120,6 +118,9 @@
         <div id="mx-masters" class="masters" role="group" aria-label="Main and stream"></div>
       </div>
     </section>
+
+    <!-- below the faders: appearing or going must not move a button under a finger -->
+    <p id="mx-notice" class="notice" role="status" hidden></p>
 
     <section id="mx-panel" aria-label="Selected strip"></section>
   </main>
