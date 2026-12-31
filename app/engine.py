@@ -207,6 +207,8 @@ class Engine:
             **{
                 "tolerance_db": s.tolerance_db,
                 "persist_s": s.persist_seconds,
+                "slow_s": s.averaging_seconds / 2,
+                "target_db": s.target_db,
                 "level_limit_db": s.level_limit_db if calibrated else None,
                 "spl_offset_db": s.spl_offset_db or 0.0,
                 **self._advisor_overrides,

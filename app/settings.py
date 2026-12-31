@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 MODES = ("monitor", "suggest", "auto")
+VERSION = 2
+# Defaults that version 1 files hold, because save() writes every field.
+OLD_DEFAULTS = {"tolerance_db": (5.0, 6.0), "persist_seconds": (10.0, 20.0)}
 
 
 def config_path() -> Path:
@@ -34,8 +37,10 @@ class Settings:
     # Behaviour
     mode: str = "monitor"
     level_limit_db: float = 92.0  # only used once calibrated
-    tolerance_db: float = 5.0
-    persist_seconds: float = 10.0
+    tolerance_db: float = 6.0
+    persist_seconds: float = 20.0
+    averaging_seconds: float = 30.0  # how much of the recent sound is judged
+    target_db: Optional[list[float]] = None  # 8 bands, 63 Hz .. 8 kHz; None = default
     # Safety limits (see ai/safety.py)
     auto_step_db: float = 1.0
     approved_step_db: float = 3.0
@@ -48,6 +53,8 @@ class Settings:
     # Web page
     port: int = 8080
     access_pin: str = ""  # if set, changing anything requires this PIN
+    # File format
+    settings_version: int = VERSION
 
     def validate(self) -> "Settings":
         """Replace anything out of range with its default."""
@@ -58,7 +65,8 @@ class Settings:
             self.stream_matrix = d.stream_matrix
         for name, lo, hi in [
             ("level_limit_db", 60.0, 120.0), ("tolerance_db", 2.0, 12.0),
-            ("persist_seconds", 1.0, 120.0), ("auto_step_db", 0.25, 2.0),
+            ("persist_seconds", 1.0, 120.0), ("averaging_seconds", 5.0, 120.0),
+            ("auto_step_db", 0.25, 2.0),
             ("approved_step_db", 0.5, 6.0), ("min_interval_s", 1.0, 120.0),
             ("eq_max_cut_db", 0.0, 12.0), ("eq_max_boost_db", 0.0, 6.0),
             ("fader_max_down_db", 0.0, 20.0), ("fader_max_up_db", 0.0, 6.0),
@@ -69,6 +77,15 @@ class Settings:
                 setattr(self, name, getattr(d, name))
         if self.spl_offset_db is not None and not isinstance(self.spl_offset_db, (int, float)):
             self.spl_offset_db = None
+        target = self.target_db
+        if target is not None and not (
+            isinstance(target, list) and len(target) == 8
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and -15.0 <= v <= 15.0 for v in target)
+        ):
+            self.target_db = None
+        if not isinstance(self.settings_version, int):
+            self.settings_version = VERSION
         if not isinstance(self.port, int) or not 1 <= self.port <= 65535:
             self.port = d.port
         self.x32_host = str(self.x32_host or "").strip()
@@ -79,7 +96,15 @@ class Settings:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Settings":
         known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in data.items() if k in known}).validate()
+        values = {k: v for k, v in data.items() if k in known}
+        # Look at the file itself: a missing version must not read as the current one.
+        version = data.get("settings_version")
+        if not isinstance(version, int) or version < VERSION:
+            for name, (old, new) in OLD_DEFAULTS.items():
+                if values.get(name) == old:
+                    values[name] = new
+            values["settings_version"] = VERSION
+        return cls(**values).validate()
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -7,19 +7,20 @@ decides how far it may go.
 
 How it decides
 --------------
-1. Band levels are averaged over a few seconds so a drum hit or a loud word
-   does not trigger anything.
+1. Band levels are averaged over about 30 seconds so a drum hit, a loud word
+   or one loud bar does not trigger anything.
 2. Each octave band is compared with a target curve. To make this
    independent of overall volume, everything is measured relative to the
    median band.
 3. A band must be off by more than the tolerance for a sustained time
    before it is reported, and it stays reported until it is clearly back
-   (hysteresis), so suggestions do not flicker.
+   (hysteresis), so suggestions do not flicker. No tone advice is given
+   until a full averaging window has been heard.
 
-The default target curve is a sensible starting point for speech and live
-music heard through a measurement microphone. It has NOT been tuned on
-your room; expect to adjust ``TARGET_DB`` or the tolerance after testing
-with the real microphone.
+The default target curve is that of a live mix (more low end and a softer top
+than pink noise) heard through a measurement microphone. It has NOT been tuned
+on your room; expect to adjust the ``target_db`` or tolerance settings after
+testing with the real microphone.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ import numpy as np
 from audio.bands import BAND_CENTERS, LevelFrame
 
 # Wanted level of each band relative to the others, in dB (63 Hz .. 8 kHz).
-TARGET_DB = [2.0, 2.0, 1.0, 0.0, 0.0, -2.0, -4.0, -7.0]
+TARGET_DB = [3.0, 3.0, 2.0, 1.0, 0.0, -2.0, -4.5, -8.0]
 
 # What it sounds like when a band has too much / too little energy.
 TOO_MUCH = {
@@ -83,9 +84,9 @@ class Analysis:
 class Advisor:
     def __init__(
         self,
-        tolerance_db: float = 5.0,
-        persist_s: float = 10.0,
-        slow_s: float = 4.0,
+        tolerance_db: float = 6.0,
+        persist_s: float = 20.0,
+        slow_s: float = 15.0,
         level_limit_db: Optional[float] = None,
         spl_offset_db: float = 0.0,
         silence_dbfs: float = -60.0,
@@ -135,13 +136,19 @@ class Advisor:
 
         if self._heard_since is None:
             self._heard_since = now
-        settled = now - self._heard_since >= self.persist_s
+        # Wait for a full averaging window too, so a few seconds are never "the room".
+        settled = now - self._heard_since >= max(self.persist_s, 2.0 * self.slow_s)
 
         bands_power = np.array([10.0 ** (db / 10.0) for db in frame.bands_db])
         if self._slow is None:
             self._slow = bands_power
         else:
             alpha = 1.0 - math.exp(-dt / self.slow_s)
+            # While warming up, a plain running mean: otherwise the first frame
+            # (perhaps one loud hit) would outweigh everything after it.
+            heard = now - self._heard_since + dt
+            if heard > 0.0:
+                alpha = max(alpha, dt / heard)
             self._slow = self._slow + alpha * (bands_power - self._slow)
         levels = 10.0 * np.log10(np.maximum(self._slow, 1e-12))
 
@@ -192,7 +199,7 @@ class Advisor:
             d = float(dev[i])
             hz = hz_text(centre)
             if self._persisted(f"cut{centre}", d > self.tolerance_db,
-                               d < self.tolerance_db - 1.5, now):
+                               d < self.tolerance_db - 1.5, now, report=settled):
                 amount = min(max(d - self.tolerance_db * 0.5, 1.0), 2.0)
                 eq.append((d, Suggestion(
                     f"eq:{centre}:cut", "eq", "notice",
@@ -203,7 +210,7 @@ class Advisor:
                 )))
             elif centre in BOOST_BANDS and self._persisted(
                 f"boost{centre}", d < -(self.tolerance_db + 2.0),
-                d > -(self.tolerance_db + 2.0) + 1.5, now,
+                d > -(self.tolerance_db + 2.0) + 1.5, now, report=settled,
             ):
                 eq.append((-d, Suggestion(
                     f"eq:{centre}:boost", "eq", "notice",
@@ -220,9 +227,12 @@ class Advisor:
 
     def _persisted(
         self, key: str, trigger: bool, release: bool, now: float,
-        persist: Optional[float] = None,
+        persist: Optional[float] = None, report: bool = True,
     ) -> bool:
-        """True once `trigger` has held for the persistence time, until `release`."""
+        """True once `trigger` has held for the persistence time, until `release`.
+
+        While `report` is False the time is counted but nothing is reported.
+        """
         need = self.persist_s if persist is None else persist
         if self._active.get(key):
             if release:
@@ -231,7 +241,7 @@ class Advisor:
             return self._active.get(key, False)
         if trigger:
             started = self._since.setdefault(key, now)
-            if now - started >= need:
+            if report and now - started >= need:
                 self._active[key] = True
                 return True
         else:
