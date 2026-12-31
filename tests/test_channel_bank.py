@@ -675,3 +675,33 @@ def test_a_refused_change_keeps_what_the_app_would_put_back(make_rig, target, n,
     time.sleep(0.5)
     assert guard.baseline(address) == original
     assert guard.take_reverts() == [(address, pytest.approx(before_raw))]
+
+
+@pytest.mark.parametrize("target,n,param,address,scope,to_raw,to_db", [
+    ("main", None, "fader", "/main/st/mix/fader", "main/st", db_to_fader, fader_to_db),
+    ("channel", 5, "eq2_g", "/ch/05/eq/2/g", "ch/05", db_to_eq_gain, eq_gain_to_db),
+])
+def test_a_sweep_the_board_partly_took_keeps_the_persons_value(make_rig, target, n, param, address,
+                                                               scope, to_raw, to_db):
+    rig = make_rig()
+    stop_polling_mixes(rig)
+    guard, now = rig.engine.guard, rig.engine._clock()
+    app_raw = to_raw(-3.0)
+    guard.commit(address, 0.0, rig.sim.state[address], -3.0, now)  # the app moved it 0 to -3 dB
+    rig.sim.set_local(address, app_raw)
+    assert wait_for(lambda: rig.engine._raw(address) == pytest.approx(app_raw, abs=1e-4))
+
+    assert rig.bank.set_param(target, n, param, -5)[0]
+    assert wait_for(lambda: to_db(rig.sim.state[address]) == pytest.approx(-5, abs=0.1), step=0.005)
+    rig.sim.ignore_writes = (address,)  # the end of the drag is lost
+    assert rig.bank.set_param(target, n, param, -10)[0]
+    assert wait_for(lambda: rig.bank.refused(), timeout=2.0)
+    time.sleep(0.5)
+
+    assert rig.bank.refused()[0]["board"] == "\u22125.0 dB"
+    assert guard.baseline(address) == pytest.approx(-5, abs=0.1)
+    assert guard.held_until(scope) is not None
+    assert not guard.plan(address, "fader" if target == "main" else "eq", -5.0, -1.0,
+                          Origin.AUTO, rig.engine._clock()).allowed
+    assert guard.take_reverts() == [(address, pytest.approx(to_raw(-5.0), abs=1e-3))]
+    assert not any("by hand" in t for t in events(rig))

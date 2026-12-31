@@ -487,9 +487,12 @@ class ChannelBank:
             db = fader_to_db(raw)
         elif "/eq/" in address and address.endswith("/g"):
             db = eq_gain_to_db(raw)
-        before, ours = check.get("record", (None, None))
+        # Only the last write of a sweep is checked. If the console no longer has the value
+        # from before the sweep, it took an earlier one: that is the person's change.
+        untouched = check["before"] is not None and same_setting(address, check["before"], board)
+        before, ours = check.get("record", (None, None)) if untouched else (None, None)
         guard.note_refused(address, raw, db=db, before=before, ours=ours)
-        if "hold" in check:
+        if untouched and "hold" in check:
             guard.release_hold(scope_of(address), check["hold"][1], check["hold"][0])
 
     def _write_checked(self, address: str, value, param: str, label: str) -> dict:
@@ -498,8 +501,11 @@ class ChannelBank:
         check = {"client": client, "value": value, "param": param, "label": label, "asking": False}
         with self._check_lock:
             earlier = self._checks.get(address)
-            if earlier is not None:  # a sweep: keep what the guard had before it began
-                check.update({k: earlier[k] for k in ("hold", "record") if k in earlier})
+            if earlier is not None:  # a sweep: keep what was there before it began
+                check.update({k: earlier[k] for k in ("before", "hold", "record") if k in earlier})
+            else:
+                seen = client.cached(address)
+                check["before"] = seen[0] if seen else None
             self._checks[address] = check  # replaces any earlier one: only the last value counts
         client.set(address, value)
         self.engine.spawn(self._check_write, address, check)

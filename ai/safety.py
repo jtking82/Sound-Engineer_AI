@@ -232,15 +232,27 @@ class SafetyGuard:
         """The console did not take a person's write: its value, not ours, is what is there.
 
         ``db`` is given for the dB controls. Without the new seen value, the read-back's
-        own reply would look like someone changing it back by hand. ``before`` and ``ours``
-        are :meth:`record` from either side of noting the write: the old record is put
-        back, unless something has changed it since.
+        own reply would look like someone changing it back by hand.
+
+        ``before`` and ``ours`` are :meth:`record` from either side of noting the write,
+        for when nothing of it reached the console: the old record is put back, unless
+        something has changed it since. Without ``before`` the console's value is a
+        person's (an earlier value of a sweep) and is the new starting point.
         """
         if db is None:
             self._seen_raw[address] = raw
         else:
             self._seen_db[address] = db
-        if before is None or self.record(address) != ours:
+        if before is None:
+            if db is None and address in self._last_set_raw:
+                self._original_raw[address] = raw
+                self._last_set_raw[address] = raw
+            elif db is not None and address in self._baseline_db:
+                self._baseline_db[address] = db
+                self._original_raw[address] = raw
+                self._last_set_db[address] = db
+            return
+        if self.record(address) != ours:
             return
         for store, value in zip(self._records(), before):
             if value is None:
