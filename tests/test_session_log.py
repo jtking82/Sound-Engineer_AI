@@ -425,7 +425,7 @@ def test_no_secrets_in_the_log(tmp_path, monkeypatch):
         assert secret not in text
     start = json.loads(text.splitlines()[0])
     assert start["type"] == "start" and start["simulated"] is True
-    assert start["settings"]["tolerance_db"] == 5.0 and "app" in start
+    assert start["settings"]["tolerance_db"] == Settings().tolerance_db and "app" in start
     actions = [json.loads(l) for l in text.splitlines() if '"type": "action"' in l]
     assert actions[0]["details"] == {"tolerance_db": 6}
 
