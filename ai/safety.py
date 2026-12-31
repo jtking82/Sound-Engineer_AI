@@ -220,23 +220,33 @@ class SafetyGuard:
             self._original_raw[address] = raw
             self._last_set_raw[address] = raw
 
-    def note_refused(self, address: str, raw: float, db: Optional[float] = None) -> None:
+    def record(self, address: str) -> tuple:
+        """What the guard would put back, and measures its limits from, for one control."""
+        return tuple(store.get(address) for store in self._records())
+
+    def _records(self) -> tuple[dict, ...]:
+        return (self._baseline_db, self._original_raw, self._last_set_db, self._last_set_raw)
+
+    def note_refused(self, address: str, raw: float, db: Optional[float] = None,
+                     before: Optional[tuple] = None, ours: Optional[tuple] = None) -> None:
         """The console did not take a person's write: its value, not ours, is what is there.
 
-        ``db`` is given for the dB controls. Without this the read-back's own reply
-        would look like someone changing it back by hand.
+        ``db`` is given for the dB controls. Without the new seen value, the read-back's
+        own reply would look like someone changing it back by hand. ``before`` and ``ours``
+        are :meth:`record` from either side of noting the write: the old record is put
+        back, unless something has changed it since.
         """
         if db is None:
             self._seen_raw[address] = raw
-            if address in self._last_set_raw:
-                self._original_raw[address] = raw
-                self._last_set_raw[address] = raw
+        else:
+            self._seen_db[address] = db
+        if before is None or self.record(address) != ours:
             return
-        self._seen_db[address] = db
-        if address in self._baseline_db:
-            self._baseline_db[address] = db
-            self._original_raw[address] = raw
-            self._last_set_db[address] = db
+        for store, value in zip(self._records(), before):
+            if value is None:
+                store.pop(address, None)
+            else:
+                store[address] = value
 
     def held_until(self, scope: str) -> Optional[float]:
         return self._hold_until.get(scope)

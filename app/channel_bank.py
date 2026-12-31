@@ -482,12 +482,13 @@ class ChannelBank:
             raw = float(board)
         except (TypeError, ValueError):
             return
+        db = None
         if address.endswith("/mix/fader"):
-            guard.note_refused(address, raw, db=fader_to_db(raw))
+            db = fader_to_db(raw)
         elif "/eq/" in address and address.endswith("/g"):
-            guard.note_refused(address, raw, db=eq_gain_to_db(raw))
-        else:
-            guard.note_refused(address, raw)
+            db = eq_gain_to_db(raw)
+        before, ours = check.get("record", (None, None))
+        guard.note_refused(address, raw, db=db, before=before, ours=ours)
         if "hold" in check:
             guard.release_hold(scope_of(address), check["hold"][1], check["hold"][0])
 
@@ -497,18 +498,27 @@ class ChannelBank:
         check = {"client": client, "value": value, "param": param, "label": label, "asking": False}
         with self._check_lock:
             earlier = self._checks.get(address)
-            if earlier is not None and "hold" in earlier:  # a sweep: keep what was there before it
-                check["hold"] = earlier["hold"]
+            if earlier is not None:  # a sweep: keep what the guard had before it began
+                check.update({k: earlier[k] for k in ("hold", "record") if k in earlier})
             self._checks[address] = check  # replaces any earlier one: only the last value counts
         client.set(address, value)
         self.engine.spawn(self._check_write, address, check)
         return check
 
+    def _keep_record(self, check: dict, address: str, before: tuple) -> None:
+        """Keep the guard's record from before this write was noted, in case it is refused."""
+        after = self.engine.guard.record(address)
+        with self._check_lock:
+            if "record" in check:
+                before = check["record"][0]
+            check["record"] = (before, after)
+
     def _hand_move_mix(self, check: dict, address: str, db: float, raw: float) -> None:
         """A Main or Stream fader moved here holds that mix, unless the board refuses it."""
         guard, scope = self.engine.guard, scope_of(address)
-        before = guard.held_until(scope)
+        before, record = guard.held_until(scope), guard.record(address)
         guard.manual_override(address, db, raw, self._clock())
+        self._keep_record(check, address, record)
         with self._check_lock:
             if "hold" in check:
                 before = check["hold"][0]
@@ -593,11 +603,13 @@ class ChannelBank:
             now = self._clock()
             with eng._lock:
                 eng.channel_help.hand_change(n, now)
-                self._write_checked(address, osc_value, param, label)
+                check = self._write_checked(address, osc_value, param, label)
+                record = eng.guard.record(address)
                 if tail.endswith("/g"):
                     eng.guard.manual_override(address, eq_gain_to_db(osc_value), osc_value, now)
                 else:
                     eng.guard.manual_setting(address, osc_value, now)
+                self._keep_record(check, address, record)
         else:
             check = self._write_checked(address, osc_value, param, label)
 

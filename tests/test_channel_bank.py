@@ -12,7 +12,7 @@ from audio.sources import SyntheticSource
 from mixer import x32_channels as xc
 from mixer.x32_meters import MeterFeed, INPUTS
 from mixer.x32_simulator import X32Simulator
-from mixer.x32_values import db_to_fader, eq_gain_to_db, fader_to_db
+from mixer.x32_values import db_to_eq_gain, db_to_fader, eq_gain_to_db, fader_to_db
 from tests.test_channel_help import BOOMY
 from tests.test_channel_help import Rig as HelpRig
 
@@ -650,3 +650,28 @@ def test_assistant_never_writes_buses(tmp_path):
         assert [w for w in rig.writes() if w[0].startswith("/bus/")] == []
     finally:
         rig.close()
+
+
+@pytest.mark.parametrize("target,n,param,asked,address,original,app_raw", [
+    ("main", None, "fader", -10, "/main/st/mix/fader", 0.0, db_to_fader(-3.0)),
+    ("channel", 5, "eq2_g", -8, "/ch/05/eq/2/g", 0.0, db_to_eq_gain(-3.0)),
+    ("channel", 5, "eq2_f", 8000, "/ch/05/eq/2/f", None, xc.encode("eq2_f", 3000)[1]),
+])
+def test_a_refused_change_keeps_what_the_app_would_put_back(make_rig, target, n, param, asked,
+                                                            address, original, app_raw):
+    rig = make_rig(ignore_writes=(address,))
+    stop_polling_mixes(rig)
+    guard, now = rig.engine.guard, rig.engine._clock()
+    before_raw = rig.sim.state[address]
+    if original is None:  # a setting
+        guard.commit_setting(address, before_raw, app_raw, now)
+    else:  # the app moved it from 0 dB to -3 dB
+        guard.commit(address, original, before_raw, -3.0, now)
+    rig.sim.set_local(address, app_raw)
+    assert wait_for(lambda: rig.engine._raw(address) == pytest.approx(app_raw, abs=1e-4))
+    for value in (asked, asked):  # twice: a second write before the read-back, as in a sweep
+        assert rig.bank.set_param(target, n, param, value)[0]
+    assert wait_for(lambda: rig.bank.refused(), timeout=2.0)
+    time.sleep(0.5)
+    assert guard.baseline(address) == original
+    assert guard.take_reverts() == [(address, pytest.approx(before_raw))]
