@@ -11,7 +11,7 @@ The long-term goal is to capture sound in the sanctuary, analyze audio character
 The app runs on a computer in the booth (Linux, Mac or Windows) and serves a web page. Open that page on an iPad or any other browser on the church network. It has two parts:
 
 - **Dashboard.** Listens to the room microphone, shows whether the room sounds balanced, and works in three modes: *Watch* (only shows what it hears), *Suggest* (you tap to apply each change) and *Auto* (small changes inside strict limits: the main and stream mixes, and [channel EQ](#channel-eq)).
-- **Mixer.** Shows the console's channels live: names, faders, mute, meters, preamp gain, EQ and compressor, plus a spectrum like the console's own. Everything can be changed from the page, and the X32 iPad app and the console itself keep working at the same time.
+- **[Mixer](#mixer-page).** Laid out like the console: channels and buses eight at a time, with faders, mute, solo, meters, EQ and compressor, plus a spectrum like the console's own. The X32 iPad app and the console itself keep working at the same time.
 
 ## Goals
 
@@ -65,19 +65,56 @@ Everything the app does is also written, one line per event, to `logs/changes.js
 
 Each time the app runs it also records the session (what the room sounded like, what was suggested and what changed) to a file in `logs/sessions/`. So the app can be improved from real services, `./start.sh` can send that file to the private `jtking82/sound-assistant-logs` repository when the app closes. `./start.sh demo` sends nothing.
 
-**One-time key setup.** Run `./setup.sh` and answer `y` to "Send session logs to the private logs repository?". Make the key at github.com: Settings, Developer settings, Personal access tokens, Fine-grained tokens, Generate new token. For Repository access choose "Only select repositories" and `jtking82/sound-assistant-logs`; under Permissions set Contents to "Read and write". Paste the token when asked (typing is hidden). It is saved in `.env` on the booth computer only.
+**One-time key setup.** Run `./setup.sh` and answer `y` to "Send session logs to the private logs repository?". Make the key at github.com: Settings, Developer settings, Personal access tokens, Fine-grained tokens, Generate new token. Set Expiration to the longest offered: fine-grained tokens expire, and if uploads stop, run `./setup.sh` to enter a new key. For Repository access choose "Only select repositories" and `jtking82/sound-assistant-logs`; under Permissions set Contents to "Read and write". Paste the token when asked (typing is hidden). It is saved in `.env` on the booth computer only.
 
 Stop the app with Ctrl+C and one line says what happened:
 
 | Message | Meaning |
 | --- | --- |
 | Uploaded the session log. | Done. |
+| Uploaded N session logs. | Done. Earlier ones that were waiting went too. |
 | No new session log to upload. | Nothing was waiting. |
 | Couldn't upload the session log (...); it will be sent next time. | No internet, a slow connection or a GitHub problem. The file is kept. |
 | The logs key was refused. Run ./setup.sh to enter a new one. | The token is wrong or has expired. The file is kept. |
 | Session logs are kept on this computer. ... | No key is set up. |
 
 Files that have been sent are deleted from the booth computer after 60 days. Files that haven't been sent are never deleted.
+
+## Room readings
+
+The Dashboard judges about the last 30 seconds of sound, not the last moment, and compares it with the balance of a typical live mix (more low end, a softer top). So one loud hit or a quiet bar does not light it up.
+
+- After the sound starts, the headline says **Listening** until it has heard a full 30 seconds. No tone advice comes before that.
+- A pitch range counts as about right until it is more than 6 dB too loud or 8 dB too quiet; then a word appears under its column. Each small box is 2 dB: up to three boxes are green, the fourth amber and the fifth red.
+- A problem has to last 20 seconds before it is suggested.
+
+The target balance has not been tuned on this room yet. It can be changed with `target_db` in the settings file.
+
+## Mixer page
+
+**Layers**, as on the console: **Ch 1–8**, **Ch 9–16**, **Ch 17–24**, **Ch 25–32**, **Buses 1–8** and **Buses 9–16**, with ◀ and ▶ to step through them. Eight strips show at a time; on a phone it is four, and each layer comes in two halves. The device remembers the layer. **Main** and **Stream** stay on the right, with a fader and Mute.
+
+**Buses** are for groups of like channels, such as DRUMS, VOCALS or TRACKS: one fader moves the whole group.
+
+**Each strip** has the name and colour from the console, a meter, a fader, **Mute**, **Solo** and **Select**.
+
+- Only the fader's knob moves it, so a stray touch can't. Double-tap the knob for 0 dB.
+- A channel mutes with one tap. A bus takes two: the button reads **Tap again to mute**, and the second tap must come within 3 seconds. Unmuting is one tap.
+- Solo changes only the console's headphones and monitor speaker. **Clear solo** appears while anything is soloed.
+
+**Select** opens a panel under the faders. It does not change which channel is selected on the console.
+
+| Tab or button | What is there |
+| --- | --- |
+| **EQ** | Curve and bands: 4 on a channel, 6 on a bus. A channel also has its preamp gain (locked until **Unlock gain to change it**). |
+| **Compressor** | On or off, threshold, ratio, attack, release, knee and makeup gain. |
+| **Goes to** (channel) | The buses this channel is sent to. Read only. |
+| **In this bus** (bus) | The channels sent to this bus. Read only. |
+| **Show spectrum** | Points the console's analyser at the selected strip. This pauses the assistant's channel listening. |
+
+**Every change is checked.** A moment after a fader, mute, solo, EQ or compressor change, the app reads the value back. If the console has something else, the page says **The board didn't take that change**, with what was asked and what the console has, and shows the console's value.
+
+The PIN and **Hands off** cover everything on this page. Which channels go into a bus is still set on the console, and the assistant never changes a bus.
 
 ## Channel EQ
 
@@ -89,7 +126,7 @@ The assistant can also help with the EQ on each instrument and vocal channel.
 
 **Listening.** The console's own analyser (RTA) looks at one channel at a time, and the assistant suggests small changes, usually cuts, when a channel sounds off for its instrument. There is one mode for Main and channels: Watch, Suggest or Auto, and **Hands off** stops both. Watch does not listen to channels at all. Auto does not boost unless that is turned on in Settings. While Main is muted, Auto changes nothing by itself, on Main or channels; channel suggestions still show in Suggest. **Put everything back** restores channels too, including any starting EQ; if Auto was on, the app switches to Suggest so it doesn't redo the same changes. If someone changes a channel's EQ by hand, the assistant holds off on that channel for a minute and starts from the new setting. This does not need the room microphone.
 
-**Using the analyser yourself.** While the assistant listens, the RTA on the console follows it. Tap **Pause channel listening** to get your setting back straight away. Choosing a spectrum on the Mixer page or the console pauses listening too, and it starts again 3 minutes later.
+**Using the analyser yourself.** While the assistant listens, the RTA on the console follows it. Tap **Pause channel listening** to get your setting back straight away. Tapping **Show spectrum** on the Mixer page, or choosing a spectrum on the console, pauses listening too, and it starts again 3 minutes later.
 
 **Never touched:** preamp gain, phantom power, faders, mutes, pan, routing, sends, dynamics, and any channel that is set to Leave alone, comes from playback or is not confirmed.
 
@@ -191,6 +228,7 @@ Sound-Engineer_AI/
 ├── app/        engine.py, server.py, channel_bank.py, settings.py, main.py, static/ (the web page)
 ├── audio/      analyzer.py, frequency_analyzer.py (original experiments), bands.py, sources.py
 ├── ai/         advisor.py, safety.py
+├── tools/      upload_logs.py (session logs), check_x32.py (site visit check)
 ├── mixer/      x32_client.py, x32_values.py, x32_channels.py, x32_meters.py, x32_simulator.py
 ├── tests/
 ├── docs/       development-log.md, Sound-Assistant-Startup-Guide.pdf (source: startup-guide.html)
@@ -210,12 +248,13 @@ Sound-Engineer_AI/
 
 ## Current limitations
 
-This project is experimental. **The X32 side has only been tested against a simulated console written from the unofficial X32 OSC documentation. It has not yet been run against a real desk.** Please try it first with Hands off on, then with a non-critical channel, before relying on it in a service.
+This project is experimental. **The X32 side is tested against a simulated console written from the unofficial X32 OSC documentation, and has had only a first try on a real desk.** In that try, faders and mutes from the Mixer page worked, but EQ and compressor changes did not seem to do anything, and the cause is not yet known. Run `tools/check_x32.py` on the desk (see the [startup guide](docs/Sound-Assistant-Startup-Guide.pdf), Part F), and try the app with Hands off on, then on a non-critical channel, before relying on it in a service.
 
 Things most likely to need adjusting on real hardware:
 
-- **Spectrum feed.** The layout of the console's RTA data (`/meters/15`) is taken from documentation that its own authors flag as unverified. It is also not confirmed whether the console sends it while the RTA screen is closed, or whether it follows the source chosen in `/-prefs/rta/source`. The Mixer page says when it is still waiting.
+- **Spectrum feed.** The layout of the console's RTA data (`/meters/15`) is taken from documentation that its own authors flag as unverified. It is also not confirmed whether the console sends it while the RTA screen is closed, or whether it follows the source chosen in `/-prefs/rta/source`. The spectrum on the Mixer page says when it is still waiting.
 - **Channel EQ.** The RTA source numbering and band centres, the low cut scale, and whether channel EQ changes what performers hear in the P16 monitors all need checking on the real desk.
+- **Buses and solo.** The bus addresses and the solo switch numbers come from the documentation. Check them on the real desk.
 - **Meter request format.** The documentation shows several forms of the `/meters` request. The app tries each in turn until the console answers.
 - **Compressor gain reduction.** The scale of the console's gain-reduction meter is not documented. The app assumes a linear gain where 1.0 means no reduction.
 - **EQ Q scale** and the **channel to preamp mapping** (local inputs, AES50 stage boxes) are derived from the documentation, not from a real desk.

@@ -153,3 +153,32 @@ Checked read-only against the real Planning Center: the next plan's headers, ite
 ### Still to check on site
 
 RTA source numbering and band centres, low cut scaling, where the P16 feed is taken, and which channels the routing marks as playback. The checklist is in the startup guide.
+
+## Board-style Mixer page, fairer room readings and session logs
+
+**Status:** Implemented and tested against a simulated X32; on the real board only the earlier Mixer page has had a first try
+**Branch:** `feature/mixer-board`
+**Tests:** 610 passing (`python -m pytest`)
+
+### What was added
+
+- A Mixer page laid out like the console: four channel layers and two bus layers, eight strips each (four on a phone), Mute, Solo and Select, Main and Stream on the right, and a panel for the selected strip with EQ, compressor, "Goes to" or "In this bus", and Show spectrum.
+- Buses as groups: faders, mute (two taps), solo, EQ and compressor. The assistant never changes a bus.
+- Every fader, mute, solo, EQ and compressor change from the page is read back; a refused one is reported and the console's value shown.
+- Room readings averaged over about 30 seconds against a live-mix target, a wider "about right" zone (6 dB too much, 8 dB too little), "Listening" until a full window has been heard, 20 seconds before a suggestion, and smaller boxes on the Dashboard.
+- A record of each session, uploaded to the private `jtking82/sound-assistant-logs` repository when the app closes.
+- `tools/check_x32.py`, to find out on site whether the console takes fader, EQ and compressor changes.
+
+### Decisions
+
+- Which channels go into a bus stays on the console.
+- Select on the page does not change the console's selected channel.
+- Logs go to a private repository because the code repository is public.
+
+### Still to check on site
+
+- On the real board, faders and mutes from the page worked; EQ and compressor changes did not seem to. The cause is not yet known: run `tools/check_x32.py`.
+- Bus addresses, solo numbering, whether the console reports solo changes, and whether it echoes the app's own writes back (which would stop refused changes being reported).
+- The room's target balance, which has not been tuned with a recording from the room.
+
+The checklist is in the startup guide, Part F.

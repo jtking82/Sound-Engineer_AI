@@ -45,6 +45,7 @@ fi
 save_env() {
   if [ -s .env ] && [ -n "$(tail -c1 .env)" ]; then echo >> .env; fi
   ( umask 177; printf '%s\n' "$@" >> .env )
+  chmod 600 .env   # an existing .env keeps its old permissions otherwise
 }
 
 # Planning Center (optional). The login is typed hidden and saved only in the local .env file.
@@ -79,6 +80,8 @@ if [ "$answer" = "y" ] || [ "$answer" = "Y" ]; then
   echo "Fine-grained tokens, Generate new token."
   echo "  Repository access: Only select repositories: jtking82/sound-assistant-logs"
   echo "  Permissions: Contents: Read and write"
+  echo "  Expiration: the longest offered. These keys run out, so if uploads stop,"
+  echo "  run ./setup.sh again to enter a new key."
   echo "Copy the token and paste it here."
   read -r -s -p "Token (hidden): " logs_token; echo
   if [ -n "$logs_token" ]; then
