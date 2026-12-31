@@ -36,6 +36,7 @@ ACTIONS = {name: name for name in (
     "channel_listen", "channel_fresh", "channel", "mix", "gain", "gain_unlock", "rta_source",
     "service_step", "rta_pos")}
 ACTIONS["apply"] = "approve"
+ACTIONS["channel_fresh"] = "start_fresh"
 # Only these parts of a request are kept, so nothing secret can ride along.
 _DETAILS = ("mode", "on", "id", "target", "delta_db", "name", "n", "param", "value", "key",
             "kinds", "source", "post", "step")
@@ -73,7 +74,7 @@ class SessionLog:
         self._lock = threading.RLock()
         self._counts: Counter = Counter()
         self._failed = False
-        self._on_failure: Optional[Callable[[], None]] = None
+        self._told = False
         self._started = clock()
         if folder is not None:
             self._open(Path(folder))
@@ -94,30 +95,43 @@ class SessionLog:
                 except FileExistsError:
                     when += timedelta(seconds=1)
             self.path = path
-        except Exception:
-            self._give_up()
+        except Exception as error:
+            self._report(self._disable(), error)  # nothing else can see us yet
 
-    def on_failure(self, callback: Callable[[], None]) -> None:
-        """Call ``callback`` once if the log can't be written (at once if that has happened)."""
-        with self._lock:
-            self._on_failure = callback
-            failed = self._failed
-        if failed:
-            callback()
+    def take_failure(self) -> bool:
+        """True, once, if the log couldn't be written. The engine asks and tells the person.
 
-    def _give_up(self) -> None:
+        Asked for, not pushed: ``record`` runs under the logging handler's lock and the
+        engine's, so it must never call back into either.
+        """
         with self._lock:
-            handle, self._file, self.path = self._file, None, None
-            self._failed = True
-            callback = self._on_failure
+            news = self._failed and not self._told
+            self._told = self._told or news
+        return news
+
+    def _disable(self):
+        """Switch logging off (our lock held). Returns the file, for ``_report``."""
+        handle, self._file, self.path = self._file, None, None
+        self._failed = True
+        return handle
+
+    def _report(self, handle, error: BaseException) -> None:
+        """Close what is left and warn, without our lock: warning takes the log handler's."""
         try:
             if handle is not None:
                 handle.close()
         except Exception:
             pass
-        log.warning("could not write the session log; not recording", exc_info=True)
-        if callback is not None:
-            callback()  # without our lock: it takes the engine's
+        log.warning("could not write the session log; not recording", exc_info=error)
+
+    def _write(self, type: str, line: str) -> None:
+        """Our lock held."""
+        self._file.write(line + "\n")
+        self._file.flush()
+        self._counts[type] += 1
+
+    def _line(self, type: str, fields: dict) -> str:
+        return json.dumps({"v": VERSION, "t": self._now_iso(), "type": type, **_clean(fields)})
 
     def record(self, type: str, /, **fields) -> None:
         if self._file is None:
@@ -126,19 +140,19 @@ class SessionLog:
             text = _FREE_TEXT.get(type)
             if text and isinstance(fields.get(text), str):
                 fields[text] = _ADDRESS.sub("(address)", fields[text])
-            line = json.dumps({"v": VERSION, "t": self._now_iso(), "type": type, **_clean(fields)})
+            line = self._line(type, fields)
         except Exception:  # one bad line is dropped; the file is fine
             log.debug("could not make a session log line", exc_info=True)
             return
-        try:
-            with self._lock:
-                if self._file is None:
-                    return
-                self._file.write(line + "\n")
-                self._file.flush()
-                self._counts[type] += 1
-        except Exception:
-            self._give_up()
+        with self._lock:
+            if self._file is None:  # closed, or another thread's write has just failed
+                return
+            try:
+                self._write(type, line)
+                return
+            except Exception as error:
+                handle, failure = self._disable(), error
+        self._report(handle, failure)
 
     def record_action(self, action: str, body: dict) -> None:
         """A person used a control in the app."""
@@ -152,14 +166,16 @@ class SessionLog:
         with self._lock:
             if self._file is None:
                 return
-            counts = {**self._counts, **(counts_extra or {})}
-            self.record("stop", duration_s=round(self._clock() - self._started, 1), counts=counts)
-            handle, self._file, self.path = self._file, None, None
-        try:
-            if handle is not None:
-                handle.close()
-        except Exception:
-            log.warning("could not close the session log", exc_info=True)
+            try:
+                counts = {**self._counts, **(counts_extra or {})}
+                self._write("stop", self._line("stop", {
+                    "duration_s": round(self._clock() - self._started, 1), "counts": counts}))
+                self._file.close()
+                self._file = self.path = None
+                return
+            except Exception as error:
+                handle, failure = self._disable(), error
+        self._report(handle, failure)
 
 
 class _LogHandler(logging.Handler):

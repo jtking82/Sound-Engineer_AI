@@ -127,8 +127,7 @@ class Engine:
         self._auto_times: deque = deque()
         self._labels: dict[str, str] = {}
         self._polled_once = False
-        self.session_log.on_failure(lambda: self._event(
-            "The session log can't be written, so this session isn't being recorded.", "warning"))
+        self._report_log_failure()
 
         self.mode = settings.mode
         if self.mode == "auto":  # automatic mode is never switched on silently at start-up
@@ -405,6 +404,7 @@ class Engine:
 
     def tick(self) -> None:
         now = self._clock()
+        self._report_log_failure()  # here, where no lock is held
         try:  # channel trouble must never stop the Main mix
             self.channel_help.tick(now)  # without the lock: it may wait for the console
         except Exception:
@@ -453,6 +453,11 @@ class Engine:
 
     # ------------------------------------------------------------------ the session log
 
+    def _report_log_failure(self) -> None:
+        if self.session_log.take_failure():
+            self._event("The session log can't be written, so this session isn't being recorded.",
+                        "warning")
+
     def _record_tick(self, now: float, stale: bool) -> None:
         if self.session_log.path is None:
             return
@@ -494,10 +499,13 @@ class Engine:
                 "muted": None if on is None else not bool(on), "eq": eq}
 
     def _record_suggestions(self) -> None:
-        """A line for each suggestion that appeared or went away (none are shown in Watch)."""
+        """A line for each suggestion that appeared or went away.
+
+        In Watch too, where the page shows none: that is what there is to learn from.
+        """
         findings = {f.id: f for f in self._findings}
         shown = {}
-        for p in [] if self.mode == "monitor" else self._proposals:
+        for p in self._proposals:
             finding = findings[p["id"]]
             shown[p["id"]] = {
                 **{k: p[k] for k in ("id", "title", "kind", "target", "can_apply", "auto", "note")},
@@ -506,10 +514,10 @@ class Engine:
         before, self._logged_suggestions = self._logged_suggestions, shown
         for sid, fields in before.items():
             if sid not in shown:
-                self.session_log.record("suggestion", event="gone", **fields)
+                self.session_log.record("suggestion", event="gone", mode=self.mode, **fields)
         for sid, fields in shown.items():
             if sid not in before:
-                self.session_log.record("suggestion", event="shown", **fields)
+                self.session_log.record("suggestion", event="shown", mode=self.mode, **fields)
 
     def _record_change(self, origin: str, address: str, label: str, before_raw, after_raw,
                        reason: str) -> None:

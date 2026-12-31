@@ -101,7 +101,7 @@ def apply_setup_options(args, parser) -> bool:
     return True
 
 
-def open_session_log(folder: Path, settings, simulated: bool):
+def open_session_log(folder: Path, settings, simulated: bool, source):
     """Start this run's session log. Returns it and the handler that feeds it warnings."""
     from app.session_log import SessionLog, install_log_handler
 
@@ -113,6 +113,9 @@ def open_session_log(folder: Path, settings, simulated: bool):
         commit = None
     session_log = SessionLog(folder)
     public = {k: v for k, v in settings.to_dict().items() if k not in ("access_pin", "x32_host")}
+    name = getattr(source, "device_name", lambda: None)()
+    public["microphone"] = name or settings.mic_device
+    public["calibrated"] = settings.spl_offset_db is not None
     session_log.record("start", app=commit, simulated=simulated, settings=public)
     return session_log, install_log_handler(session_log)
 
@@ -173,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         # Practice settings and channel list live in a throwaway folder, so real ones are never touched.
         config_path = Path(tempfile.mkdtemp(prefix="church-sound-ai-")) / "settings.json"
         settings = Settings(x32_host=console.host, mode="suggest").validate()
-        session_log, log_handler = open_session_log(config_path.parent / "sessions", settings, True)
+        session_log, log_handler = open_session_log(config_path.parent / "sessions", settings, True, source)
         engine = Engine(settings, source, x32_port=console.port, simulated=True,
                         channels_file=config_path.parent / "channels.json", session_log=session_log)
     else:
@@ -184,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         logs = Path(__file__).resolve().parent.parent / "logs"
         from app.pco_settings import load_pco_settings
 
-        session_log, log_handler = open_session_log(logs / "sessions", settings, False)
+        session_log, log_handler = open_session_log(logs / "sessions", settings, False, source)
         engine = Engine(settings, source, change_log=logs / "changes.jsonl", pco=load_pco_settings(),
                         session_log=session_log)
 

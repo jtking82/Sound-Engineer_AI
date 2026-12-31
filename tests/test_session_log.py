@@ -4,6 +4,8 @@ import json
 import logging
 import re
 import socket
+import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +16,7 @@ from app.server import DashboardServer
 from app.session_log import SessionLog, install_log_handler
 from app.settings import Settings
 from app.pco_settings import load_pco_settings
-from audio.sources import SyntheticSource
+from audio.sources import MicSource, SyntheticSource
 from planning_center.models import ServiceOrder, ServiceRow
 from tests.test_engine import EQ_250, FAST, Rig, has_suggestion, wait_for
 
@@ -84,6 +86,7 @@ def test_unwritable_folder_turns_logging_off(tmp_path):
     assert log.path is None
     engine = Engine(Settings(), SyntheticSource("balanced"), simulated=True, session_log=log)
     engine._event("still works")
+    engine.tick()
     texts = [e["text"] for e in engine.snapshot()["events"]]
     assert texts[0] == "still works"
     assert sum("session log" in t for t in texts) == 1
@@ -105,7 +108,146 @@ def test_a_disk_that_fills_up_gives_one_warning(tmp_path):
     engine._event("one")
     engine._event("two")
     assert log.path is None
+    engine.tick()
+    engine.tick()
     assert sum("session log" in e["text"] for e in engine.snapshot()["events"]) == 1
+
+
+def both_finish(*targets):
+    threads = [threading.Thread(target=t, daemon=True) for t in targets]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    return not any(thread.is_alive() for thread in threads)
+
+
+def test_a_full_disk_cannot_deadlock_a_thread_that_holds_the_engine_lock(tmp_path):
+    log = SessionLog(tmp_path)
+    engine = Engine(Settings(), SyntheticSource("balanced"), simulated=True, session_log=log)
+    held, writing = threading.Event(), threading.Event()
+
+    class Full:
+        def write(self, _):
+            writing.set()
+            time.sleep(0.2)
+            raise OSError(28, "No space left on device")
+
+        def close(self):
+            pass
+
+    log._file.close()
+    log._file = Full()
+
+    def holds_the_engine_lock():  # like the tick, warning while it works
+        with engine._lock:
+            held.set()
+            writing.wait(5)
+            logging.getLogger("app.engine").warning("under the engine lock")
+
+    def logs_a_warning():  # this one's line is the write that fails
+        held.wait(5)
+        logging.getLogger("app.server").warning("from a web request")
+
+    handler = install_log_handler(log)
+    try:
+        assert both_finish(holds_the_engine_lock, logs_a_warning), "deadlocked"
+    finally:
+        logging.getLogger().removeHandler(handler)
+    engine.tick()
+    assert sum("session log" in e["text"] for e in engine.snapshot()["events"]) == 1
+
+
+def test_two_threads_hitting_a_full_disk_give_one_warning(tmp_path, caplog):
+    log = SessionLog(tmp_path)
+    engine = Engine(Settings(), SyntheticSource("balanced"), simulated=True, session_log=log)
+    writing = threading.Event()
+
+    class Full:
+        def write(self, _):
+            writing.set()
+            time.sleep(0.2)
+            raise OSError(28, "No space left on device")
+
+        def close(self):
+            pass
+
+    class LetOthersIn:
+        """A lock that gives waiting threads their turn as soon as it is released."""
+
+        def __init__(self):
+            self.lock = threading.RLock()
+
+        def __enter__(self):
+            self.lock.acquire()
+
+        def __exit__(self, *_):
+            self.lock.release()
+            time.sleep(0.05)
+
+    log._file.close()
+    log._file = Full()
+    log._lock = LetOthersIn()
+
+    def second():
+        writing.wait(5)
+        log.record("event", text="second")
+
+    assert both_finish(lambda: log.record("event", text="first"), second)
+    engine.tick()
+    engine.tick()
+    assert sum("could not write the session log" in r.message for r in caplog.records) == 1
+    assert sum("session log" in e["text"] for e in engine.snapshot()["events"]) == 1
+
+
+def test_watch_mode_records_suggestions_it_does_not_show(tmp_path):
+    rig = LoggedRig(tmp_path, "muddy", mode="monitor")
+    try:
+        def shown():
+            return [s for s in of_type(rig.log, "suggestion")
+                    if s["id"] == "eq:250:cut" and s["event"] == "shown"]
+
+        assert wait_for(shown)
+        assert shown()[0]["mode"] == "monitor"
+        assert rig.engine.snapshot()["suggestions"] == []
+    finally:
+        rig.close()
+
+
+def test_start_fresh_is_named_as_the_spec_names_it(tmp_path):
+    log = SessionLog(tmp_path)
+    log.record_action("channel_fresh", {"n": 3})
+    (action,) = of_type(log, "action")
+    assert action["what"] == "start_fresh" and action["details"] == {"n": 3}
+
+
+def test_the_start_line_names_the_microphone(tmp_path):
+    class Mic:
+        def device_name(self):
+            return "UMIK-1 Mono"
+
+    for folder, source, wanted in (("a", Mic(), "UMIK-1 Mono"),
+                                   ("b", SyntheticSource("balanced"), 7)):
+        log, handler = app_main.open_session_log(
+            tmp_path / folder, Settings(mic_device=7), simulated=False, source=source)
+        log.close()
+        logging.getLogger().removeHandler(handler)
+        settings = lines(next((tmp_path / folder).glob("*.jsonl")))[0]["settings"]
+        assert settings["microphone"] == wanted and settings["calibrated"] is False
+
+
+def test_the_microphone_reports_the_name_of_the_device_it_uses(monkeypatch):
+    asked = []
+
+    def query_devices(device, kind):
+        asked.append((device, kind))
+        return {"name": "UMIK-1 Mono"}
+
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(query_devices=query_devices))
+    assert MicSource().device_name() == "UMIK-1 Mono"
+    assert asked == [(None, "input")]
+    monkeypatch.setitem(sys.modules, "sounddevice", None)  # no audio library
+    assert MicSource().device_name() is None
 
 
 def test_a_disabled_log_does_nothing():
@@ -261,7 +403,8 @@ def test_no_secrets_in_the_log(tmp_path, monkeypatch):
     monkeypatch.setenv("PCO_APP_ID", "app-id-zzqq")
     monkeypatch.setenv("PCO_SECRET", "s3cr3t-pco-value")
     settings = Settings(access_pin="4321", x32_host="192.168.1.50")
-    log, handler = app_main.open_session_log(tmp_path, settings, simulated=True)
+    log, handler = app_main.open_session_log(tmp_path, settings, simulated=True,
+                                             source=SyntheticSource("balanced"))
     try:
         engine = Engine(settings, SyntheticSource("balanced"), simulated=True,
                         session_log=log, pco=load_pco_settings())

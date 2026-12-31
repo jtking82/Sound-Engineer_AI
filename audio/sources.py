@@ -54,6 +54,15 @@ class MicSource:
             pass
         return self.sample_rate
 
+    def device_name(self) -> Optional[str]:
+        """The name of the input this records from, or None if it can't be told."""
+        try:
+            import sounddevice as sd
+
+            return str(sd.query_devices(self.device, kind="input")["name"])
+        except Exception:
+            return None
+
     def start(self, callback: BlockCallback) -> None:
         import sounddevice as sd
 
