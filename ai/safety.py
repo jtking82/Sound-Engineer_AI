@@ -220,6 +220,36 @@ class SafetyGuard:
             self._original_raw[address] = raw
             self._last_set_raw[address] = raw
 
+    def note_refused(self, address: str, raw: float, db: Optional[float] = None) -> None:
+        """The console did not take a person's write: its value, not ours, is what is there.
+
+        ``db`` is given for the dB controls. Without this the read-back's own reply
+        would look like someone changing it back by hand.
+        """
+        if db is None:
+            self._seen_raw[address] = raw
+            if address in self._last_set_raw:
+                self._original_raw[address] = raw
+                self._last_set_raw[address] = raw
+            return
+        self._seen_db[address] = db
+        if address in self._baseline_db:
+            self._baseline_db[address] = db
+            self._original_raw[address] = raw
+            self._last_set_db[address] = db
+
+    def held_until(self, scope: str) -> Optional[float]:
+        return self._hold_until.get(scope)
+
+    def release_hold(self, scope: str, ours: float, before: Optional[float]) -> None:
+        """Undo a hold that a refused write started, unless something has extended it since."""
+        if self._hold_until.get(scope) != ours:
+            return
+        if before is None:
+            del self._hold_until[scope]
+        else:
+            self._hold_until[scope] = before
+
     def hold(self, scope: str, now: float) -> None:
         """Pause automatic changes to a mix, e.g. 'ch/08'."""
         self._hold_until[scope] = now + self.limits.external_hold_s

@@ -233,6 +233,8 @@ class DashboardServer:
         bank = e.channels
         if action == "channel":
             return bank.set_param("channel", body.get("n"), str(body.get("param", "")), body.get("value"))
+        if action == "bus":
+            return bank.set_param("bus", body.get("n"), str(body.get("param", "")), body.get("value"))
         if action == "mix":
             key = body.get("key")
             if key not in ("main", "stream"):
@@ -326,12 +328,14 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             return self._json(200, self.api.state())
         if path == "/api/channels":
-            selected = None
+            selected = selected_bus = None
             for pair in query.split("&"):
                 key, _, value = pair.partition("=")
                 if key == "n" and value.isdigit() and 1 <= int(value) <= 32:
                     selected = int(value)
-            return self._json(200, self.api.engine.channels.snapshot(selected))
+                if key == "bus" and value.isdigit() and 1 <= int(value) <= 16:
+                    selected_bus = int(value)
+            return self._json(200, self.api.engine.channels.snapshot(selected, selected_bus))
         if path == "/api/service":
             return self._json(200, self.api.engine.service.snapshot())
         if path == "/api/live":

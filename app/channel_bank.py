@@ -22,7 +22,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING, Optional
 
-from ai.safety import Origin
+from ai.safety import Origin, scope_of
 from mixer import x32_channels as xc
 from mixer import x32_meters as xm
 from mixer.x32_values import eq_freq_to_hz, eq_gain_to_db, fader_to_db
@@ -40,6 +40,9 @@ OVERVIEW_REFRESH_SECONDS = 30.0
 DETAIL_REFRESH_SECONDS = 20.0
 
 OVERVIEW_TAILS = ("config/name", "config/color", "config/source", "mix/fader", "mix/on", "mix/pan")
+BUS_OVERVIEW_TAILS = ("config/name", "config/color", "mix/fader", "mix/on")
+DYN_TAILS = ("on", "thr", "ratio", "knee", "mgain", "attack", "release")
+SEND_FLOOR_DB = -90.0  # a send at or below this feeds nothing
 CHECK_AFTER_SECONDS = 0.3  # after the last write to a control
 CHECK_TIMEOUT_SECONDS = 0.6
 CHECK_TOLERANCE = 0.002  # faders, gains and the other values the page sends on a console step
@@ -52,7 +55,7 @@ CONTROL_NAMES = {
     "fader": "fader", "mute": "mute", "pan": "pan", "eq_on": "EQ switch", "dyn_on": "compressor switch",
     "dyn_thr": "compressor threshold", "dyn_ratio": "compressor ratio", "dyn_knee": "compressor knee",
     "dyn_mgain": "compressor makeup gain", "dyn_attack": "compressor attack",
-    "dyn_release": "compressor release",
+    "dyn_release": "compressor release", "solo": "solo",
 }
 EQ_CONTROL_NAMES = {"f": "frequency", "g": "gain", "q": "width (Q)"}
 
@@ -130,7 +133,7 @@ def value_text(param: str, raw) -> str:
     """A raw console value in plain words, for the refused-change message."""
     if param == "mute":
         return "not muted" if raw else "muted"
-    if param in ("eq_on", "dyn_on"):
+    if param in ("eq_on", "dyn_on", "solo"):
         return "on" if raw else "off"
     if param == "fader":
         db = fader_to_db(raw)
@@ -163,11 +166,13 @@ class ChannelBank:
         self._lock = threading.RLock()
         self._detail_fetched: dict[int, float] = {}
         self._fetching: set[int] = set()
+        self._extra_fetched: dict[tuple, float] = {}  # bus strips and sends, like the two above
+        self._extra_fetching: set[tuple] = set()
         self._overview_at = 0.0
         self._gain_unlocked_until = 0.0
         self._gain_baseline: dict[int, float] = {}
         # Read-back checks, one per address. Its own lock: it is taken from the console's
-        # receive thread and inside the engine lock, and nothing else is taken under it.
+        # receive thread and inside the engine lock; only the client's value cache is locked under it.
         self._check_lock = threading.Lock()
         self._checks: dict[str, dict] = {}
         self._refused: deque = deque(maxlen=REFUSED_KEPT)
@@ -211,6 +216,9 @@ class ChannelBank:
         self._overview_at = now
         addresses = [a for a in xc.ROUTING_ADDRESSES] + list(xc.CHLINK_ADDRESSES)
         addresses += [f"{xc.ch(n)}/{tail}" for n in xc.CHANNELS for tail in OVERVIEW_TAILS]
+        addresses += [f"{xc.bus(m)}/{tail}" for m in xc.BUSES for tail in BUS_OVERVIEW_TAILS]
+        addresses += [xc.solo_address("channel", n) for n in xc.CHANNELS]
+        addresses += [xc.solo_address("bus", m) for m in xc.BUSES]
         # While channel help borrows the analyser, a late reply could look like a person
         # choosing a spectrum; the listener knows the setting then anyway.
         if not self.engine.channel_help.listener.borrowing:
@@ -246,6 +254,51 @@ class ChannelBank:
 
         self.engine.spawn(work)
 
+    def _ensure(self, key: tuple, addresses: list[str]) -> None:
+        """Like :meth:`ensure_detail`, for bus strips and sends."""
+        with self._lock:
+            age = time.monotonic() - self._extra_fetched.get(key, -1e9)
+            if key in self._extra_fetching or age < DETAIL_REFRESH_SECONDS:
+                return
+            self._extra_fetching.add(key)
+
+        def work() -> None:
+            try:
+                self._fetch(addresses)
+            finally:
+                with self._lock:
+                    self._extra_fetching.discard(key)
+                    self._extra_fetched[key] = time.monotonic()
+
+        self.engine.spawn(work)
+
+    def ensure_bus_detail(self, m: int) -> None:
+        """A bus's EQ and compressor, and every channel's send to it."""
+        base = xc.bus(m)
+        addresses = [f"{base}/eq/on"]
+        for band in xc.BUS_EQ_BANDS:
+            addresses += [f"{base}/eq/{band}/{x}" for x in ("type", "f", "g", "q")]
+        addresses += [f"{base}/dyn/{x}" for x in DYN_TAILS]
+        for n in xc.CHANNELS:
+            addresses += xc.send_addresses(n, m)
+        self._ensure(("bus", m), addresses)
+
+    def ensure_sends(self, n: int) -> None:
+        """A channel's sends to every bus."""
+        self._ensure(("sends", n), [a for m in xc.BUSES for a in xc.send_addresses(n, m)])
+
+    def _feeds(self, n: int, m: int) -> bool:
+        on, level = (self._raw(a) for a in xc.send_addresses(n, m))
+        return bool(on) and level is not None and fader_to_db(level) > SEND_FLOOR_DB
+
+    def _name(self, base: str) -> str:
+        name = self.client.cached(f"{base}/config/name") if self.client else None
+        return (name[0] if name else "") or ""
+
+    def _switch(self, address: str) -> Optional[bool]:
+        raw = self._raw(address)
+        return None if raw is None else bool(raw)
+
     def _routing(self) -> dict[int, int]:
         routing = {}
         for block, address in enumerate(xc.ROUTING_ADDRESSES):
@@ -274,8 +327,38 @@ class ChannelBank:
                 "fader_db": xc.decode_fader(fader),
                 "muted": None if on is None else not bool(on),
                 "pan": None if pan is None else round(xc.float_to_lin(pan, -100.0, 100.0)),
+                "solo": self._switch(xc.solo_address("channel", n)),
             })
         return out
+
+    def buses(self) -> list[dict]:
+        out = []
+        for m in xc.BUSES:
+            base = xc.bus(m)
+            name, color = self._name(base), self._raw(f"{base}/config/color")
+            on = self._raw(f"{base}/mix/on")
+            out.append({
+                "n": m,
+                "name": name,
+                "label": name or f"Bus {m}",
+                "color": None if color is None else int(color),
+                "fader_db": xc.decode_fader(self._raw(f"{base}/mix/fader")),
+                "muted": None if on is None else not bool(on),
+                "solo": self._switch(xc.solo_address("bus", m)),
+            })
+        return out
+
+    def bus_detail(self, m: int) -> dict:
+        self.ensure_bus_detail(m)
+        base = xc.bus(m)
+        return {
+            "n": m,
+            "eq": {"on": self._switch(f"{base}/eq/on"),
+                   "bands": [xc.decode_eq_band(self._raw, base, b) for b in xc.BUS_EQ_BANDS]},
+            "dyn": xc.decode_dynamics(self._raw, base),
+            "members": [{"n": n, "label": self._name(xc.ch(n)) or f"Ch {n}"}
+                        for n in xc.CHANNELS if self._feeds(n, m)],
+        }
 
     def _mix_info(self, key: str, label: str, base: str) -> dict:
         fader, on = self._raw(f"{base}/mix/fader"), self._raw(f"{base}/mix/on")
@@ -303,6 +386,7 @@ class ChannelBank:
 
     def detail(self, n: int) -> dict:
         self.ensure_detail(n)
+        self.ensure_sends(n)
         base = xc.ch(n)
         get = self._raw
         eq_on = get(f"{base}/eq/on")
@@ -312,9 +396,11 @@ class ChannelBank:
                    "bands": [xc.decode_eq_band(get, base, b) for b in xc.EQ_BANDS]},
             "dyn": xc.decode_dynamics(get, base),
             "preamp": self.preamp_info(n),
+            "goes_to": [{"n": m, "label": self._name(xc.bus(m)) or f"Bus {m}"}
+                        for m in xc.BUSES if self._feeds(n, m)],
         }
 
-    def snapshot(self, selected: Optional[int] = None) -> dict:
+    def snapshot(self, selected: Optional[int] = None, selected_bus: Optional[int] = None) -> dict:
         eng = self.engine
         source = self._raw(RTA_SOURCE)
         position = self._raw(RTA_POSITION)
@@ -324,6 +410,8 @@ class ChannelBank:
             "mixes": [self._mix_info("main", "Main", eng.main.base),
                       self._mix_info("stream", f"Stream (matrix {eng.settings.stream_matrix})", eng.stream.base)],
             "detail": self.detail(selected) if selected in xc.CHANNELS else None,
+            "buses": self.buses(),
+            "bus_detail": self.bus_detail(selected_bus) if selected_bus in xc.BUSES else None,
             "gain_unlocked": self.gain_unlocked(self._clock()),
             "hands_off": eng.guard.hands_off,
             "rta": {"source": None if source is None else int(source), "label": rta_label(None if source is None else int(source)),
@@ -366,20 +454,65 @@ class ChannelBank:
 
     def on_console_value(self, address: str) -> None:
         """A value arrived from the console. Before the read-back has asked, it is newer
-        than our write (a person on the board), so that check is dropped."""
+        than our write (a person on the board), so that check is dropped.
+
+        This runs before the guard sees the value, so a refusal is settled here first."""
         with self._check_lock:
             check = self._checks.get(address)
-            if check is not None and not check["asking"]:
+            if check is None:
+                return
+            if not check["asking"]:
                 del self._checks[address]
+                return
+            reply = check["client"].cached(address)
+            if reply and not same_setting(address, check["value"], reply[0]):
+                self._settle_refused(address, check, reply[0])
 
-    def _write_checked(self, address: str, value, param: str, label: str) -> None:
+    def _settle_refused(self, address: str, check: dict, board) -> None:
+        """Tell the guard the console kept ``board``. Call with the check lock held.
+
+        The read-back's reply reaches both the asking thread and the receive thread;
+        whichever is first does this, before the guard can take it for a hand change.
+        """
+        if check.get("settled"):
+            return
+        check["settled"] = True
+        guard = self.engine.guard
+        try:
+            raw = float(board)
+        except (TypeError, ValueError):
+            return
+        if address.endswith("/mix/fader"):
+            guard.note_refused(address, raw, db=fader_to_db(raw))
+        elif "/eq/" in address and address.endswith("/g"):
+            guard.note_refused(address, raw, db=eq_gain_to_db(raw))
+        else:
+            guard.note_refused(address, raw)
+        if "hold" in check:
+            guard.release_hold(scope_of(address), check["hold"][1], check["hold"][0])
+
+    def _write_checked(self, address: str, value, param: str, label: str) -> dict:
         """Send a value and read it back once the control has settled."""
         client = self.client
         check = {"client": client, "value": value, "param": param, "label": label, "asking": False}
         with self._check_lock:
+            earlier = self._checks.get(address)
+            if earlier is not None and "hold" in earlier:  # a sweep: keep what was there before it
+                check["hold"] = earlier["hold"]
             self._checks[address] = check  # replaces any earlier one: only the last value counts
         client.set(address, value)
         self.engine.spawn(self._check_write, address, check)
+        return check
+
+    def _hand_move_mix(self, check: dict, address: str, db: float, raw: float) -> None:
+        """A Main or Stream fader moved here holds that mix, unless the board refuses it."""
+        guard, scope = self.engine.guard, scope_of(address)
+        before = guard.held_until(scope)
+        guard.manual_override(address, db, raw, self._clock())
+        with self._check_lock:
+            if "hold" in check:
+                before = check["hold"][0]
+            check["hold"] = (before, guard.held_until(scope))
 
     def _check_write(self, address: str, check: dict) -> None:
         if self.engine._stop.wait(CHECK_AFTER_SECONDS):
@@ -396,10 +529,13 @@ class ChannelBank:
             if self._checks.get(address) is not check:  # written again while we were asking
                 return
             del self._checks[address]
+            refused = bool(reply) and not same_setting(address, check["value"], reply[0])
+            if refused:
+                self._settle_refused(address, check, reply[0])
         if not reply:
             log.info("No answer when checking %s", address)
             return
-        if same_setting(address, check["value"], reply[0]):
+        if not refused:
             return
         entry = {"address": address, "label": check["label"],
                  "asked": value_text(check["param"], check["value"]),
@@ -424,6 +560,10 @@ class ChannelBank:
         reason = self._refuse_reason()
         if reason:
             return False, reason
+        if param == "solo":
+            return self._set_solo(target, n, value)
+        if target == "bus":
+            return self._set_bus_param(n, param, value)
         eng = self.engine
         ceiling = eng.guard.limits.fader_abs_max_db
         if target == "channel":
@@ -459,15 +599,50 @@ class ChannelBank:
                 else:
                     eng.guard.manual_setting(address, osc_value, now)
         else:
-            self._write_checked(address, osc_value, param, label)
+            check = self._write_checked(address, osc_value, param, label)
 
         if target in ("main", "stream") and param == "fader":
-            now = self._clock()
-            eng.guard.manual_override(address, fader_to_db(osc_value), osc_value, now)
+            self._hand_move_mix(check, address, fader_to_db(osc_value), osc_value)
         if param == "mute":
             name = (self.client.cached(f"{base}/config/name") or ("",))[0] if target == "channel" else ""
             label = f"{who}" + (f" ({name})" if name else "")
             eng._event(("Muted " if value else "Unmuted ") + label + ".", "person")
+        return True, ""
+
+    def _set_bus_param(self, m, param: str, value) -> tuple[bool, str]:
+        """A bus control. Only people change buses, so the assistant is not told."""
+        if not isinstance(m, int) or isinstance(m, bool) or m not in xc.BUSES:
+            return False, "That bus does not exist."
+        bands = len(xc.BUS_EQ_BANDS)
+        if param == "pan" or not xc.is_valid_param(param, bands=bands):
+            return False, "That control does not exist."
+        try:
+            tail, osc_value = xc.encode(param, value, bands=bands,
+                                        fader_ceiling_db=self.engine.guard.limits.fader_abs_max_db)
+        except xc.ParamError as error:
+            return False, str(error)
+        base = xc.bus(m)
+        self._write_checked(base + tail, osc_value, param, f"Bus {m} {control_name(param)}")
+        if param == "mute":
+            name = self._name(base)
+            who = f"bus {m}" + (f" ({name})" if name else "")
+            self.engine._event(("Muted " if value else "Unmuted ") + who + ".", "person")
+        return True, ""
+
+    def _set_solo(self, target: str, n, value) -> tuple[bool, str]:
+        if target not in ("channel", "bus"):
+            return False, "That control does not exist."
+        if not isinstance(n, int):
+            return False, f"That {target} does not exist."
+        try:
+            address = xc.solo_address(target, n)
+        except xc.ParamError:
+            return False, f"That {target} does not exist."
+        short = f"Ch {n}" if target == "channel" else f"Bus {n}"
+        self._write_checked(address, 1 if value else 0, "solo", f"{short} solo")
+        name = self._name(xc.ch(n) if target == "channel" else xc.bus(n))
+        who = f"{target} {n}" + (f" ({name})" if name else "")
+        self.engine._event(("Soloed " if value else "Solo off for ") + who + ".", "person")
         return True, ""
 
     # ----- preamp gain

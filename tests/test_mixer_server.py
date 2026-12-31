@@ -157,3 +157,34 @@ def test_hands_off_blocks_the_mixer_but_not_reading(web):
     result = w.post("channel", {"n": 1, "param": "fader", "value": -3})[1]
     assert not result["ok"] and "hands off" in result["message"].lower()
     assert w.get("/api/channels")["hands_off"] is True
+
+
+def test_bus_action_and_bus_detail(web):
+    w = web()
+    assert w.post("bus", {"n": 2, "param": "fader", "value": -8})[1]["ok"]
+    assert wait_for(lambda: fader_to_db(w.sim.state["/bus/02/mix/fader"]) == pytest.approx(-8, abs=0.1))
+    assert w.post("bus", {"n": 2, "param": "solo", "value": True})[1]["ok"]
+    assert wait_for(lambda: w.sim.state["/-stat/solosw/50"] == 1)
+    assert w.post("channel", {"n": 5, "param": "solo", "value": True})[1]["ok"]
+    assert wait_for(lambda: w.sim.state["/-stat/solosw/05"] == 1)
+    for bad in ({"n": 17, "param": "fader", "value": 0}, {"n": "2", "param": "fader", "value": 0},
+                {"n": 2, "param": "pan", "value": 0}, {"param": "fader", "value": 0}):
+        assert not w.post("bus", bad)[1]["ok"]
+    data = w.get("/api/channels?bus=2")
+    assert len(data["buses"]) == 16 and data["bus_detail"]["n"] == 2 and data["detail"] is None
+    assert wait_for(lambda: len(w.get("/api/channels?bus=2")["bus_detail"]["members"]) == 7)
+    data = w.get("/api/channels?n=3&bus=3")
+    assert data["detail"]["n"] == 3 and data["bus_detail"]["n"] == 3
+    for query in ("", "?bus=0", "?bus=17", "?bus=abc"):
+        assert w.get("/api/channels" + query)["bus_detail"] is None
+
+
+def test_bus_action_needs_pin(web):
+    w = web(access_pin="1234")
+    for action, body in (("bus", {"n": 2, "param": "fader", "value": -3}),
+                         ("bus", {"n": 2, "param": "solo", "value": True}),
+                         ("channel", {"n": 1, "param": "solo", "value": True})):
+        status, result = w.post(action, body)
+        assert status == 401 and result["pin_required"]
+    assert w.sim.received == []
+    assert w.post("bus", {"n": 2, "param": "solo", "value": True}, pin="1234")[1]["ok"]

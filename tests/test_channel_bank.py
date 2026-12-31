@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from ai.safety import Origin
 from app.channel_bank import same_setting
 from app.engine import Engine
 from app.settings import Settings
@@ -12,6 +13,8 @@ from mixer import x32_channels as xc
 from mixer.x32_meters import MeterFeed, INPUTS
 from mixer.x32_simulator import X32Simulator
 from mixer.x32_values import db_to_fader, eq_gain_to_db, fader_to_db
+from tests.test_channel_help import BOOMY
+from tests.test_channel_help import Rig as HelpRig
 
 
 def wait_for(condition, timeout=15.0, step=0.05):
@@ -36,7 +39,8 @@ class Rig:
             self.engine.start()
             self.bank = self.engine.channels
             assert wait_for(lambda: self.engine.snapshot()["console"]["online"])
-            assert wait_for(lambda: self.bank.overview()[8]["name"] == "Kick")  # first full read done
+            assert wait_for(lambda: self.bank.overview()[8]["name"] == "Kick")
+            assert wait_for(lambda: self.bank.buses()[15]["solo"] is not None)  # first full read done
         except BaseException:
             self.close()
             raise
@@ -457,3 +461,192 @@ def test_a_release_time_stored_as_the_boards_nearest_step_counts_as_taken():
     assert not same_setting(address, sent, sent + 0.02)
     assert not same_setting("/ch/05/mix/fader", 0.5, 0.503)
     assert not same_setting("/ch/05/dyn/ratio", 6, 5)
+
+
+# ----------------------------------------------------------- buses, solo and sends
+
+
+def events(rig):
+    return [e["text"] for e in list(rig.engine._events)]
+
+
+def stop_polling_mixes(rig):
+    """A poll landing just after a write looks like the board pushing a newer value."""
+    rig.engine._watch_addresses = lambda: []
+
+
+def test_buses_overview(make_rig):
+    rig = make_rig()
+    buses = rig.bank.buses()
+    assert [b["n"] for b in buses] == list(range(1, 17))
+    assert set(buses[1]) == {"n", "name", "label", "color", "fader_db", "muted", "solo"}
+    assert [b["label"] for b in buses[:4]] == ["TRACKS", "DRUMS", "VOCALS", "BAND"]
+    assert buses[5]["name"] == "" and buses[5]["label"] == "Bus 6"
+    assert all(b["color"] for b in buses[:4])
+    assert buses[1]["fader_db"] == pytest.approx(0.0, abs=0.05)
+    assert buses[1]["solo"] is False
+    assert wait_for(lambda: rig.bank.overview()[31]["solo"] is False)
+
+
+def test_bus_members_and_goes_to(make_rig):
+    rig = make_rig()
+    assert wait_for(lambda: len(rig.bank.bus_detail(2)["members"]) == 7)
+    members = rig.bank.bus_detail(2)["members"]
+    assert [m["n"] for m in members] == list(range(9, 16))
+    assert [m["label"] for m in members] == ["Kick", "Snare", "Hi-hat", "Tom 1", "Tom 2", "OH L", "OH R"]
+    assert wait_for(lambda: rig.bank.detail(3)["goes_to"] == [{"n": 3, "label": "VOCALS"}])
+    detail = rig.bank.bus_detail(2)
+    assert wait_for(lambda: rig.bank.bus_detail(2)["eq"]["bands"][5]["f"] is not None
+                    and rig.bank.bus_detail(2)["dyn"]["on"] is not None)
+    detail = rig.bank.bus_detail(2)
+    assert detail["n"] == 2 and detail["eq"]["on"] is True and len(detail["eq"]["bands"]) == 6
+    assert detail["eq"]["bands"][5]["type_name"] == "Parametric" and detail["dyn"]["on"] is False
+    snap = rig.bank.snapshot(3, 2)
+    assert len(snap["buses"]) == 16 and snap["bus_detail"]["n"] == 2
+    assert rig.bank.snapshot()["bus_detail"] is None
+
+
+def test_a_send_at_the_bottom_or_switched_off_does_not_feed_the_bus(make_rig):
+    rig = make_rig()
+    assert wait_for(lambda: len(rig.bank.bus_detail(2)["members"]) == 7)
+    rig.sim.set_local("/ch/09/mix/02/level", 0.0)
+    rig.sim.set_local("/ch/10/mix/02/on", 0)
+    assert wait_for(lambda: [m["n"] for m in rig.bank.bus_detail(2)["members"]] == list(range(11, 16)))
+
+
+def test_bus_fader_eq_and_solo_reach_the_board(make_rig):
+    rig = make_rig()
+    for target, n, param, value in (("bus", 2, "fader", -6), ("bus", 2, "eq5_g", -3),
+                                    ("bus", 2, "solo", True), ("channel", 5, "solo", True)):
+        assert rig.bank.set_param(target, n, param, value) == (True, ""), param
+    assert wait_for(lambda: rig.sim.state["/-stat/solosw/05"] == 1
+                    and rig.sim.state["/-stat/solosw/50"] == 1)
+    assert wait_for(lambda: eq_gain_to_db(rig.sim.state["/bus/02/eq/5/g"]) == pytest.approx(-3.0))
+    assert fader_to_db(rig.sim.state["/bus/02/mix/fader"]) == pytest.approx(-6.0, abs=0.05)
+    assert rig.bank.buses()[1]["solo"] is True and rig.bank.overview()[4]["solo"] is True
+    assert "Soloed bus 2 (DRUMS)." in events(rig) and "Soloed channel 5 (Acoustic)." in events(rig)
+    assert rig.bank.set_param("bus", 2, "solo", False)[0]
+    assert rig.bank.set_param("bus", 2, "mute", True)[0]
+    assert wait_for(lambda: rig.sim.state["/-stat/solosw/50"] == 0 and rig.sim.state["/bus/02/mix/on"] == 0)
+    assert "Solo off for bus 2 (DRUMS)." in events(rig) and "Muted bus 2 (DRUMS)." in events(rig)
+    time.sleep(1.0)
+    assert rig.bank.refused() == []
+
+
+def test_bad_bus_and_solo_requests_write_nothing(make_rig):
+    rig = make_rig()
+    bad = [("bus", 0, "fader", 0), ("bus", 17, "fader", 0), ("bus", True, "fader", 0),
+           ("bus", "2", "solo", True), ("bus", 2, "pan", 0), ("bus", 2, "eq7_g", 0),
+           ("channel", 33, "solo", True), ("channel", 5, "eq5_g", 0), ("main", None, "solo", True),
+           ("stream", None, "solo", True)]
+    for target, n, param, value in bad:
+        ok, message = rig.bank.set_param(target, n, param, value)
+        assert not ok and message, (target, n, param, value)
+    time.sleep(0.3)
+    assert rig.sim.received == []
+
+
+def test_bus_faders_can_never_be_pushed_past_the_ceiling(make_rig):
+    rig = make_rig()
+    assert rig.bank.set_param("bus", 1, "fader", 10.0)[0]
+    assert wait_for(lambda: rig.writes("/bus/01/mix/fader"))
+    assert fader_to_db(rig.writes("/bus/01/mix/fader")[-1][1][0]) == pytest.approx(5.0, abs=0.05)
+
+
+def test_refused_bus_and_solo_changes_are_reported(make_rig):
+    rig = make_rig(ignore_writes=("/bus/02", "/-stat/solosw"))
+    assert rig.bank.set_param("bus", 2, "mute", True)[0]
+    assert wait_for(lambda: len(rig.bank.refused()) == 1, timeout=2.0)
+    assert rig.bank.set_param("channel", 5, "solo", True)[0]
+    assert wait_for(lambda: len(rig.bank.refused()) == 2, timeout=2.0)
+    solo, mute = rig.bank.refused()
+    assert (mute["label"], mute["asked"], mute["board"]) == ("Bus 2 mute", "muted", "not muted")
+    assert (solo["label"], solo["asked"], solo["board"]) == ("Ch 5 solo", "on", "off")
+
+
+def test_bus_changes_refused_under_hands_off_and_offline(make_rig):
+    changes = (("bus", 2, "fader", -6), ("bus", 2, "solo", True), ("channel", 5, "solo", True))
+    rig = make_rig()
+    rig.engine.set_hands_off(True)
+    for change in changes:
+        assert rig.bank.set_param(*change) == (False, "Hands off is on, so nothing will be changed.")
+    time.sleep(1.0)
+    assert rig.sim.received == [] and rig.bank.refused() == []
+    engine = Engine(Settings(x32_host="127.0.0.1"), SyntheticSource("balanced"), x32_port=9, simulated=True)
+    engine.start()
+    try:
+        for change in changes:
+            assert engine.channels.set_param(*change) == (False, "Can't reach the console right now.")
+        time.sleep(1.0)
+        assert engine.channels.refused() == []
+    finally:
+        engine.stop()
+
+
+def test_a_refused_main_fader_is_not_taken_for_a_hand_change(make_rig):
+    rig = make_rig(ignore_writes=("/main/st/mix/fader",))
+    stop_polling_mixes(rig)
+    assert rig.bank.set_param("main", None, "fader", -10)[0]
+    assert wait_for(lambda: rig.bank.refused(), timeout=2.0)
+    time.sleep(0.5)
+    assert any("didn't take a change to Main fader" in t for t in events(rig))
+    assert not any("by hand" in t for t in events(rig))
+    plan = rig.engine.guard.plan("/main/st/eq/2/g", "eq", 0.0, -1.0, Origin.AUTO, rig.engine._clock())
+    assert plan.allowed, plan.reason
+
+
+def test_a_refused_main_fader_sweep_does_not_leave_auto_held(make_rig):
+    rig = make_rig(ignore_writes=("/main/st/mix/fader",))
+    stop_polling_mixes(rig)
+    for db in (-4, -7, -10):
+        assert rig.bank.set_param("main", None, "fader", db)[0]
+        time.sleep(0.05)
+    assert wait_for(lambda: rig.bank.refused(), timeout=2.0)
+    time.sleep(0.5)
+    assert rig.engine.guard.plan("/main/st/eq/2/g", "eq", 0.0, -1.0, Origin.AUTO, rig.engine._clock()).allowed
+
+
+def test_a_refused_main_fader_keeps_an_earlier_hand_hold(make_rig):
+    now = [1000.0]
+    rig = make_rig(clock=lambda: now[0], ignore_writes=("/main/st/mix/fader",))
+    stop_polling_mixes(rig)
+    rig.engine.guard.hold("main/st", now[0])  # someone adjusted the board a moment ago
+    now[0] += 10
+    assert rig.bank.set_param("main", None, "fader", -10)[0]
+    assert wait_for(lambda: rig.bank.refused(), timeout=2.0)
+    assert not rig.engine.guard.plan("/main/st/eq/2/g", "eq", 0.0, -1.0, Origin.AUTO, now[0]).allowed
+    now[0] += 51  # the earlier hold ends on time
+    assert rig.engine.guard.plan("/main/st/eq/2/g", "eq", 0.0, -1.0, Origin.AUTO, now[0]).allowed
+
+
+@pytest.mark.parametrize("param,value", [("eq2_g", -3), ("eq2_f", 3000)])
+def test_a_refused_channel_eq_change_is_not_taken_for_a_hand_change(make_rig, param, value):
+    rig = make_rig(ignore_writes=("/ch/05/eq",))
+    rig.bank.detail(5)
+    assert wait_for(lambda: rig.bank.detail(5)["eq"]["bands"][1]["f"] is not None)
+    announced = []
+    real = rig.engine.channel_help.hand_change
+
+    def spy(n, now, announce=False):
+        if announce:
+            announced.append(n)
+        real(n, now, announce)
+
+    rig.engine.channel_help.hand_change = spy
+    assert rig.bank.set_param("channel", 5, param, value)[0]
+    assert wait_for(lambda: rig.bank.refused(), timeout=2.0)
+    time.sleep(0.5)
+    assert announced == []
+
+
+def test_assistant_never_writes_buses(tmp_path):
+    rig = HelpRig(tmp_path / "channels.json", mode="auto")
+    try:
+        rig.band_at_125(9)
+        rig.sim.channel_tone[9] = BOOMY
+        rig.confirm({9: "kick"})
+        time.sleep(10)
+        assert wait_for(lambda: rig.writes("/ch/09/eq"), timeout=20)  # Auto really was acting
+        assert [w for w in rig.writes() if w[0].startswith("/bus/")] == []
+    finally:
+        rig.close()
