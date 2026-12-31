@@ -268,7 +268,7 @@ class SafetyGuard:
         if self._hold_until.get(scope) != ours:
             return
         if before is None:
-            del self._hold_until[scope]
+            self._hold_until.pop(scope, None)  # another thread may have cleared it
         else:
             self._hold_until[scope] = before
 

@@ -457,3 +457,33 @@ def test_practice_mode_log_stays_out_of_the_repo(tmp_path, monkeypatch):
     assert got[0]["type"] == "start" and got[-1]["type"] == "stop"
     assert [h for h in logging.getLogger().handlers if h not in handlers
             and type(h).__module__ == "app.session_log"] == []
+
+
+def test_bus_and_solo_changes_are_recorded(tmp_path):
+    rig = LoggedRig(tmp_path, "balanced", mode="suggest")
+    addresses = ("/bus/02/mix/fader", "/bus/02/eq/3/g", "/bus/02/mix/on",
+                 "/-stat/solosw/05", "/-stat/solosw/50")
+    try:
+        bank = rig.engine.channels
+        bank.refresh_overview(force=True)
+        bank.ensure_bus_detail(2)
+        assert wait_for(lambda: all(rig.engine._raw(a) is not None for a in addresses), 15)
+        for action, body in (("bus", {"n": 2, "param": "fader", "value": -6}),
+                             ("bus", {"n": 2, "param": "eq3_g", "value": -3}),
+                             ("bus", {"n": 2, "param": "mute", "value": True}),
+                             ("channel", {"n": 5, "param": "solo", "value": True}),
+                             ("bus", {"n": 2, "param": "solo", "value": True})):
+            assert rig.web.perform(action, body) == (True, ""), body
+        changes = of_type(rig.log, "change")
+        assert [(c["address"], c["label"], c["after"]) for c in changes] == [
+            ("/bus/02/mix/fader", "Bus 2 fader", -6.0),
+            ("/bus/02/eq/3/g", "Bus 2 EQ band 3 gain", -3.0),
+            ("/bus/02/mix/on", "Bus 2 mute", "muted"),
+            ("/-stat/solosw/05", "Ch 5 solo", "on"),
+            ("/-stat/solosw/50", "Bus 2 solo", "on")]
+        assert [c["before"] for c in changes] == [0.0, 0.0, "not muted", "off", "off"]
+        assert all(c["origin"] == "mixer" and c["reason"] == "Mixer page" for c in changes)
+        actions = [a for a in of_type(rig.log, "action") if a["what"] == "bus"]
+        assert len(actions) == 4 and actions[0]["details"] == {"n": 2, "param": "fader", "value": -6}
+    finally:
+        rig.close()

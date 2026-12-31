@@ -464,6 +464,12 @@ class ChannelBank:
         with self._check_lock:
             return list(self._refused)
 
+    def checking(self, address: str) -> bool:
+        """Whether a change to this control is still waiting to be read back."""
+        with self._check_lock:
+            check = self._checks.get(address)
+            return check is not None and check["client"] is self.client
+
     def on_console_value(self, address: str) -> None:
         """A value arrived from the console. Before the read-back has asked, it is newer
         than our write (a person on the board), so that check is dropped.
@@ -519,7 +525,13 @@ class ChannelBank:
                 seen = client.cached(address)
                 check["before"] = seen[0] if seen else None
             self._checks[address] = check  # replaces any earlier one: only the last value counts
-        client.set(address, value)
+        try:
+            client.set(address, value)
+        except BaseException:  # nothing was sent, so there is nothing to read back
+            with self._check_lock:
+                if self._checks.get(address) is check:
+                    del self._checks[address]
+            raise
         self.engine.spawn(self._check_write, address, check)
         return check
 
@@ -632,8 +644,7 @@ class ChannelBank:
                 self._keep_record(check, address, record)
         else:
             check = self._write_checked(address, osc_value, param, label)
-        eng.session_log.record("change", origin="mixer", address=address, label=label, reason="Mixer page",
-                               before=log_value(param, before), after=log_value(param, osc_value))
+        self._record_change(address, label, param, before, osc_value)
 
         if target in ("main", "stream") and param == "fader":
             self._hand_move_mix(check, address, fader_to_db(osc_value), osc_value)
@@ -642,6 +653,11 @@ class ChannelBank:
             label = f"{who}" + (f" ({name})" if name else "")
             eng._event(("Muted " if value else "Unmuted ") + label + ".", "person")
         return True, ""
+
+    def _record_change(self, address: str, label: str, param: str, before, after) -> None:
+        self.engine.session_log.record("change", origin="mixer", address=address, label=label,
+                                       before=log_value(param, before), after=log_value(param, after),
+                                       reason="Mixer page")
 
     def _set_bus_param(self, m, param: str, value) -> tuple[bool, str]:
         """A bus control. Only people change buses, so the assistant is not told."""
@@ -656,7 +672,10 @@ class ChannelBank:
         except xc.ParamError as error:
             return False, str(error)
         base = xc.bus(m)
-        self._write_checked(base + tail, osc_value, param, f"Bus {m} {control_name(param)}")
+        address, label = base + tail, f"Bus {m} {control_name(param)}"
+        before = self._raw(address)
+        self._write_checked(address, osc_value, param, label)
+        self._record_change(address, label, param, before, osc_value)
         if param == "mute":
             name = self._name(base)
             who = f"bus {m}" + (f" ({name})" if name else "")
@@ -673,7 +692,9 @@ class ChannelBank:
         except xc.ParamError:
             return False, f"That {target} does not exist."
         short = f"Ch {n}" if target == "channel" else f"Bus {n}"
+        before = self._raw(address)
         self._write_checked(address, 1 if value else 0, "solo", f"{short} solo")
+        self._record_change(address, f"{short} solo", "solo", before, 1 if value else 0)
         name = self._name(xc.ch(n) if target == "channel" else xc.bus(n))
         who = f"{target} {n}" + (f" ({name})" if name else "")
         self.engine._event(("Soloed " if value else "Solo off for ") + who + ".", "person")

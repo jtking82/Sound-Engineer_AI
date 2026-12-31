@@ -708,3 +708,28 @@ def test_a_sweep_the_board_partly_took_keeps_the_persons_value(make_rig, target,
                           Origin.AUTO, rig.engine._clock()).allowed
     assert guard.take_reverts() == [(address, pytest.approx(to_raw(-5.0), abs=1e-3))]
     assert not any("by hand" in t for t in events(rig))
+
+
+def test_a_write_that_fails_to_send_leaves_no_check_behind(make_rig):
+    rig = make_rig()
+
+    def broken(address, value):
+        raise OSError("network down")
+
+    rig.engine.client.set = broken
+    with pytest.raises(OSError):
+        rig.bank.set_param("channel", 5, "fader", -6)
+    assert rig.bank._checks == {}
+
+
+def test_the_poll_does_not_cancel_the_check_of_a_refused_main_fader(make_rig):
+    rig = make_rig(ignore_writes=("/main/st/mix/fader",))
+    assert wait_for(lambda: rig.engine._polled_once)
+    assert rig.bank.set_param("main", None, "fader", -10)[0]
+    assert rig.bank.checking("/main/st/mix/fader")
+    rig.engine._refresh_console()  # a poll inside the read-back window
+    assert wait_for(lambda: rig.bank.refused(), timeout=2.0)
+    time.sleep(0.5)
+    assert any("didn't take a change to Main fader" in t for t in events(rig))
+    assert not any("by hand" in t for t in events(rig))
+    assert not rig.bank.checking("/main/st/mix/fader")

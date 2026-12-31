@@ -34,7 +34,7 @@ _FREE_TEXT = {"event": "text", "error": "message"}
 ACTIONS = {name: name for name in (
     "mode", "hands_off", "dismiss", "nudge", "revert", "scenario", "settings", "channel_setup",
     "channel_listen", "channel_fresh", "channel", "mix", "gain", "gain_unlock", "rta_source",
-    "service_step", "rta_pos")}
+    "service_step", "rta_pos", "bus")}
 ACTIONS["apply"] = "approve"
 ACTIONS["channel_fresh"] = "start_fresh"
 # Only these parts of a request are kept, so nothing secret can ride along.

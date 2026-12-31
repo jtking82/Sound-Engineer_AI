@@ -308,6 +308,9 @@ class Engine:
         for address in self._watch_addresses():
             if self._stop.is_set():
                 return
+            # A reply now would look newer than a write still waiting for its read-back.
+            if self.channels.checking(address):
+                continue
             if client.get(address, timeout=0.4) is None and not client.online:
                 return  # console not answering; don't wait on every address
         self._polled_once = True
