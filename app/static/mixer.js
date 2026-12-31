@@ -1,6 +1,6 @@
 "use strict";
 
-// Mixer page: channel strips, spectrum, preamp gain, EQ and compressor.
+// Mixer page, laid out like the board: layers of strips, Main and Stream, and the selected strip.
 // Uses el(), $, api(), toast() and pausedText() from app.js. No libraries, no internet needed.
 
 (() => {
@@ -29,8 +29,11 @@
 
   let snap = null;      // last /api/channels
   let live = null;      // last /api/live
-  let selected = 1;
-  try { selected = Number(sessionStorage.getItem("mixer-channel")) || 1; } catch (e) { /* private mode */ }
+  let selected = null;  // { kind: "channel" or "bus", n }
+  try {
+    const [kind, n] = (sessionStorage.getItem("mixer-selected") || "").split(":");
+    if ((kind === "channel" && n >= 1 && n <= 32) || (kind === "bus" && n >= 1 && n <= 16)) selected = { kind, n: Number(n) };
+  } catch (e) { /* private mode */ }
   let ceilingDb = 5;
 
   // A control the person is moving keeps showing their value for a moment,
@@ -78,10 +81,14 @@
     });
     return queue;
   }
-  const writeParam = (n, param, value, immediate) => {
-    setLocal(`${n}:${param}`, value);
-    write(`${n}:${param}`, "channel", { n, param, value }, immediate);
+  // Channel values are held under "5:fader", bus values under "bus3:fader".
+  const holdName = (kind, n) => (kind === "bus" ? "bus" + n : String(n));
+  const writeStrip = (kind, n, param, value, immediate) => {
+    const key = `${holdName(kind, n)}:${param}`;
+    setLocal(key, value);
+    write(key, kind, { n, param, value }, immediate);
   };
+  const writeParam = (n, param, value, immediate) => writeStrip("channel", n, param, value, immediate);
   const writeMix = (key, param, value, immediate) => {
     setLocal(`${key}:${param}`, value);
     write(`${key}:${param}`, "mix", { key, param, value }, immediate);
@@ -154,7 +161,7 @@
 
   // ------------------------------------------------------------ strips
 
-  const strips = [];     // channel strips
+  let strips = [];       // the strips of the layer on show
   const masters = {};    // main and stream
   const meterLevel = new WeakMap();
 
@@ -169,25 +176,69 @@
   }
   const makeMeter = () => el("div", { class: "meter", "aria-hidden": "true" }, el("i"));
 
-  function buildStrip(n) {
-    const chip = el("i", { class: "chip", "data-c": "0" });
-    const nm = el("span", { class: "nm" });
-    const head = el("button", { type: "button", class: "strip-head", onclick: () => select(n, true) },
-      el("span", { class: "num" }, chip, pad2(n)), nm);
-    const gr = el("div", { class: "gr", "aria-hidden": "true" });
-    const meter = makeMeter();
-    const fader = makeFader(`Channel ${n} volume`,
-      (db) => writeParam(n, "fader", db),
-      (db) => writeParam(n, "fader", db, true));
-    const readout = el("div", { class: "readout-db" }, "\u2013");
-    const mute = el("button", { type: "button", class: "mute", "aria-pressed": "false", onclick: () => {
-      const next = mute.getAttribute("aria-pressed") !== "true";
-      mute.setAttribute("aria-pressed", String(next));
-      writeParam(n, "mute", next, true);
-    } }, "Mute");
-    const root = el("div", { class: "strip", "data-n": String(n), "data-muted": "false" },
-      head, gr, el("div", { class: "fm" }, fader.root, meter), readout, mute);
-    return { n, root, chip, nm, head, gr, meter, fader, readout, mute };
+  const fullName = (kind, n) => (kind === "bus" ? `Bus ${n}` : `Channel ${n}`);
+  const shortName = (kind, n) => (kind === "bus" ? `Bus ${n}` : `Ch ${n}`);
+  const stripData = (kind, n) => {
+    const list = snap && (kind === "bus" ? snap.buses : snap.channels);
+    return list ? list[n - 1] : null;
+  };
+  const nameOf = (kind, n) => {
+    const d = stripData(kind, n);
+    return d ? d.name.trim() : "";
+  };
+
+  function toggleButton(cls, label, onclick) {
+    return el("button", { type: "button", class: cls, "aria-pressed": "false", onclick }, label);
+  }
+  const isPressed = (button) => button.getAttribute("aria-pressed") === "true";
+  const setPressed = (button, on) => button.setAttribute("aria-pressed", String(on));
+
+  // Muting a bus mutes a whole group, so it takes two taps. Channels take one.
+  const ARM_MS = 3000;
+  function disarm(s) {
+    if (!s.armed) return;
+    clearTimeout(s.armed);
+    s.armed = null;
+    s.mute.classList.remove("armed");
+    s.mute.textContent = isPressed(s.mute) ? "Muted" : "Mute";
+  }
+  function tapMute(s) {
+    const next = !isPressed(s.mute);
+    if (next && s.kind === "bus" && !s.armed) {
+      s.armed = setTimeout(() => disarm(s), ARM_MS);
+      s.mute.classList.add("armed");
+      s.mute.textContent = "Tap again to mute";
+      return;
+    }
+    setPressed(s.mute, next);
+    disarm(s);
+    s.mute.textContent = next ? "Muted" : "Mute";
+    s.root.dataset.muted = String(next);
+    writeStrip(s.kind, s.n, "mute", next, true);
+  }
+
+  function buildStrip(kind, n) {
+    const s = { kind, n, armed: null };
+    s.chip = el("i", { class: "chip", "data-c": "0" });
+    s.nm = el("span", { class: "nm" });
+    s.gr = el("div", { class: "gr", "aria-hidden": "true" });
+    s.meter = makeMeter();
+    s.fader = makeFader(`${fullName(kind, n)} volume`,
+      (db) => writeStrip(kind, n, "fader", db),
+      (db) => writeStrip(kind, n, "fader", db, true));
+    s.readout = el("div", { class: "readout-db" }, "\u2013");
+    s.mute = toggleButton("mute", "Mute", () => tapMute(s));
+    s.solo = toggleButton("solo", "Solo", () => {
+      const next = !isPressed(s.solo);
+      setPressed(s.solo, next);
+      writeStrip(kind, n, "solo", next, true);
+      updateClearSolo();
+    });
+    s.sel = toggleButton("sel", "Select", () => select(kind, n));
+    s.root = el("div", { class: "strip", "data-kind": kind, "data-n": String(n), "data-muted": "false" },
+      el("div", { class: "strip-head" }, el("span", { class: "num" }, s.chip, kind === "bus" ? "Bus " + n : pad2(n)), s.nm),
+      s.gr, el("div", { class: "fm" }, s.fader.root, s.meter), s.readout, s.mute, s.solo, s.sel);
+    return s;
   }
 
   function buildMaster(key, label, meterCount) {
@@ -196,62 +247,67 @@
       (db) => writeMix(key, "fader", db),
       (db) => writeMix(key, "fader", db, true));
     const readout = el("div", { class: "readout-db" }, "\u2013");
-    const mute = el("button", { type: "button", class: "mute", "aria-pressed": "false", onclick: () => {
-      const next = mute.getAttribute("aria-pressed") !== "true";
-      mute.setAttribute("aria-pressed", String(next));
+    const mute = toggleButton("mute", "Mute", () => {
+      const next = !isPressed(mute);
+      setPressed(mute, next);
       writeMix(key, "mute", next, true);
-    } }, "Mute");
-    const root = el("div", { class: "strip wide", "data-muted": "false" },
-      el("div", { class: "strip-head static" }, label), el("div", { class: "gr" }),
+    });
+    const root = el("div", { class: "strip", "data-muted": "false" },
+      el("div", { class: "strip-head" }, el("span", { class: "num" }, label)), el("div", { class: "gr" }),
       el("div", { class: "fm" }, fader.root, el("div", { class: "meters2" }, ...meters)), readout, mute);
-    return { key, root, fader, readout, mute, meters, label };
+    return { key, root, fader, readout, mute, meters };
   }
 
-  function buildBoard() {
-    for (let n = 1; n <= 32; n++) strips.push(buildStrip(n));
-    $("#strips").replaceChildren(...strips.map((s) => s.root));
+  function buildMasters() {
     masters.main = buildMaster("main", "Main", 2);
     masters.stream = buildMaster("stream", "Stream", 1);
-    $("#masters").replaceChildren(masters.main.root, masters.stream.root);
+    $("#mx-masters").replaceChildren(masters.main.root, masters.stream.root);
+  }
+
+  // What every strip and master shows that the person can also change from here.
+  function showControls(s, hold, data) {
+    const db = shown(`${hold}:fader`, data.fader_db);
+    s.fader.set(db);
+    s.readout.textContent = fmt(s.fader.dragging ? s.fader.db : db, 1);
+    const muted = Boolean(shown(`${hold}:mute`, data.muted));
+    setPressed(s.mute, muted);
+    if (muted) disarm(s);
+    if (!s.armed) s.mute.textContent = muted ? "Muted" : "Mute";
+    s.root.dataset.muted = String(muted);
   }
 
   function updateStrips() {
     if (!snap) return;
-    for (const c of snap.channels) {
-      const s = strips[c.n - 1];
-      const name = c.name.trim();
-      s.nm.textContent = name || "Ch " + pad2(c.n);
+    for (const s of strips) {
+      const d = stripData(s.kind, s.n);
+      if (!d) continue;
+      const name = d.name.trim();
+      const label = name || shortName(s.kind, s.n);
+      s.nm.textContent = label;
       s.nm.classList.toggle("named", Boolean(name));
-      s.chip.dataset.c = String((c.color || 0) % 8);
-      const db = shown(`${c.n}:fader`, c.fader_db);
-      s.fader.set(db);
-      s.readout.textContent = fmt(s.fader.dragging ? s.fader.db : db, 1);
-      const muted = Boolean(shown(`${c.n}:mute`, c.muted));
-      s.mute.setAttribute("aria-pressed", String(muted));
-      s.mute.textContent = muted ? "Muted" : "Mute";
-      s.root.dataset.muted = String(muted);
-      s.root.classList.toggle("selected", c.n === selected);
-      s.head.setAttribute("aria-current", c.n === selected ? "true" : "false");
-      s.head.setAttribute("aria-label", `Channel ${c.n}${name ? ", " + name : ""}. Show its settings.`);
+      s.chip.dataset.c = String((d.color || 0) % 8);
+      showControls(s, holdName(s.kind, s.n), d);
+      setPressed(s.solo, Boolean(shown(`${holdName(s.kind, s.n)}:solo`, d.solo)));
+      const chosen = Boolean(selected && selected.kind === s.kind && selected.n === s.n);
+      setPressed(s.sel, chosen);
+      s.root.classList.toggle("selected", chosen);
+      const who = `${fullName(s.kind, s.n)}${name ? ", " + name : ""}`;
+      s.mute.setAttribute("aria-label", s.armed ? `Tap again to mute ${who}` : `Mute ${who}`);
+      s.solo.setAttribute("aria-label", `Solo ${who}`);
+      s.sel.setAttribute("aria-label", `Select ${who}`);
     }
     for (const m of snap.mixes) {
       const s = masters[m.key];
-      if (!s) continue;
-      s.fader.set(shown(`${m.key}:fader`, m.fader_db));
-      s.readout.textContent = fmt(s.fader.dragging ? s.fader.db : shown(`${m.key}:fader`, m.fader_db), 1);
-      const muted = Boolean(shown(`${m.key}:mute`, m.muted));
-      s.mute.setAttribute("aria-pressed", String(muted));
-      s.mute.textContent = muted ? "Muted" : "Mute";
-      s.root.dataset.muted = String(muted);
+      if (s) showControls(s, m.key, m);
     }
-    masters.stream.root.querySelector(".strip-head").textContent = "Stream";
+    updateClearSolo();
   }
 
   function updateMeters() {
     if (!live) return;
     for (const s of strips) {
-      setMeter(s.meter, live.inputs[s.n - 1]);
-      const gr = live.reduction[s.n - 1];
+      setMeter(s.meter, (s.kind === "bus" ? live.buses : live.inputs)[s.n - 1]);
+      const gr = s.kind === "channel" ? live.reduction[s.n - 1] : null;
       s.gr.textContent = gr != null && gr >= 0.5 ? "GR " + Math.round(gr) : "";
     }
     setMeter(masters.main.meters[0], live.main[0]);
@@ -260,15 +316,90 @@
     updateGrBar();
   }
 
-  // ------------------------------------------------------------ choosing a channel
+  // ------------------------------------------------------------ solo
 
-  function select(n, scrollTo) {
-    if (n === selected && detail.n === n) return;
-    selected = n;
-    try { sessionStorage.setItem("mixer-channel", String(n)); } catch (e) { /* ignore */ }
-    local.clear();
+  function soloed() {
+    if (!snap) return [];
+    const on = (kind, list) => list.filter((d) => shown(`${holdName(kind, d.n)}:solo`, d.solo)).map((d) => ({ kind, n: d.n }));
+    return [...on("channel", snap.channels), ...on("bus", snap.buses)];
+  }
+  const updateClearSolo = () => { $("#mx-clear-solo").hidden = !soloed().length; };
+
+  function clearSolo() {
+    const targets = soloed();
+    for (const { kind, n } of targets) setLocal(`${holdName(kind, n)}:solo`, false);
     updateStrips();
-    buildDetail();
+    queue = queue.then(async () => {
+      for (const { kind, n } of targets) {
+        const result = await api(kind, { n, param: "solo", value: false });
+        if (result.ok) continue;
+        if (!result.cancelled) toast(result.message || "That did not work.");
+        local.clear();
+        break;   // one message, or one PIN question, is enough
+      }
+      loadChannels();
+    });
+  }
+
+  // ------------------------------------------------------------ layers
+
+  // The board's layers, eight strips each. A narrow screen shows four, so each layer is in two halves.
+  const BOARD_LAYERS = [["channel", 1], ["channel", 9], ["channel", 17], ["channel", 25], ["bus", 1], ["bus", 9]];
+  const narrow = window.matchMedia("(max-width: 699.98px)");
+  const perLayer = () => (narrow.matches ? 4 : 8);
+  let layer = { kind: "channel", start: 1 };
+  try {
+    const match = (localStorage.getItem("mixer-layer") || "").match(/^(ch|bus)(1|9|17|25)([ab]?)$/);
+    if (match && !(match[1] === "bus" && Number(match[2]) > 9)) {
+      layer = { kind: match[1] === "bus" ? "bus" : "channel", start: Number(match[2]) + (match[3] === "b" ? 4 : 0) };
+    }
+  } catch (e) { /* private mode */ }
+
+  const layerStart = () => layer.start - ((layer.start - 1) % perLayer());
+  const layerList = () => BOARD_LAYERS.flatMap(([kind, start]) =>
+    (narrow.matches ? [[start, "a"], [start + 4, "b"]] : [[start, ""]]).map(([first, half]) =>
+      ({ kind, start: first, key: (kind === "bus" ? "bus" : "ch") + start + half })));
+  const layerIndex = () => layerList().findIndex((l) => l.kind === layer.kind && l.start === layerStart());
+
+  function chooseLayer({ kind, start, key }) {
+    layer = { kind, start };
+    try { localStorage.setItem("mixer-layer", key); } catch (e) { /* ignore */ }
+    buildLayer();
+  }
+  const stepLayer = (by) => {
+    const list = layerList();
+    chooseLayer(list[(layerIndex() + by + list.length) % list.length]);
+  };
+
+  function buildLayerButtons() {
+    $("#mx-layers").replaceChildren(...layerList().map((l) =>
+      el("button", { type: "button", "data-layer": l.key, "aria-pressed": "false",
+        text: `${l.kind === "bus" ? "Buses" : "Ch"} ${l.start}\u2013${l.start + perLayer() - 1}`,
+        onclick: () => chooseLayer(l) })));
+  }
+
+  // New strips every time, so nothing half done (an armed mute) follows to another layer.
+  function buildLayer() {
+    strips.forEach(disarm);
+    const start = layerStart();
+    strips = Array.from({ length: perLayer() }, (_, i) => buildStrip(layer.kind, start + i));
+    $("#mx-strips").replaceChildren(...strips.map((s) => s.root));
+    const current = layerList()[layerIndex()].key;
+    $("#mx-layers").querySelectorAll("button").forEach((button) => setPressed(button, button.dataset.layer === current));
+    updateStrips();
+    updateMeters();
+  }
+
+  // ------------------------------------------------------------ choosing a strip
+
+  // Only this page's selection: the board's selected channel does not change.
+  function select(kind, n) {
+    if (selected && selected.kind === kind && selected.n === n) return;
+    selected = { kind, n };
+    try { sessionStorage.setItem("mixer-selected", `${kind}:${n}`); } catch (e) { /* ignore */ }
+    local.clear();
+    buildPanel();
+    updateStrips();
     loadChannels();
   }
 
@@ -279,11 +410,6 @@
 
   const EQ_RANGE_DB = 18;
   const RATIOS = ["1.1", "1.3", "1.5", "2", "2.5", "3", "4", "5", "7", "10", "20", "100"];
-  const nameOf = (n) => {
-    const c = snap && snap.channels[n - 1];
-    return c && c.name.trim() ? c.name.trim() : "";
-  };
-
   // A slider whose position is 0..1000 and whose value is linear or logarithmic.
   function makeSlider(label, { param, lo, hi, log = false, round = (v) => v, text }) {
     const toValue = (p) => round(log ? lo * Math.pow(hi / lo, p / 1000) : lo + ((hi - lo) * p) / 1000);
@@ -332,18 +458,21 @@
     return button;
   }
 
-  function buildDetail() {
-    const n = selected;
-    detail.n = n;
-    detail.eqBand = 1;
-    const host = $("#detail");
+  // The panel under the faders: a heading, and for a channel its gain, EQ and compressor.
+  function buildPanel() {
+    const host = $("#mx-panel");
     for (const key of Object.keys(ctl)) delete ctl[key];
+    detail.n = selected && selected.kind === "channel" ? selected.n : null;
+    detail.eqBand = 1;
+    if (!selected) return host.replaceChildren();
+    const title = el("div", { class: "panel-title" }, el("h2", { id: "mx-panel-title" }), el("span", { id: "d-sub" }));
+    const cards = detail.n == null ? null : el("div", { class: "detail" });
+    host.replaceChildren(...[title, cards].filter(Boolean));
+    if (cards) buildChannelCards(cards, detail.n);
+    updatePanel();
+  }
 
-    // title
-    const title = el("div", { class: "detail-title" },
-      el("h2", { id: "d-title" }), el("span", { id: "d-sub" }),
-      el("button", { type: "button", text: "Show in spectrum", onclick: () => setSpectrum("ch:" + n) }));
-
+  function buildChannelCards(host, n) {
     // preamp gain
     ctl.gainNow = el("b", { text: "\u2013" });
     ctl.gainWhere = el("span");
@@ -391,8 +520,15 @@
       ctl.thr.row, el("div", { class: "row" }, el("label", { text: "Ratio" }), ctl.ratio),
       ctl.attack.row, ctl.release.row, ctl.knee.row, ctl.makeup.row);
 
-    host.replaceChildren(title, gain, eq, dyn);
+    host.replaceChildren(gain, eq, dyn);
     setupEqGraph();
+  }
+
+  function updatePanel() {
+    if (!selected) return;
+    const { kind, n } = selected;
+    const name = nameOf(kind, n);
+    $("#mx-panel-title").textContent = `Selected: ${shortName(kind, n)}${name ? " " + name : ""}`;
     updateDetail();
   }
 
@@ -418,7 +554,6 @@
   function updateDetail() {
     if (!snap || detail.n == null) return;
     const n = detail.n;
-    $("#d-title").textContent = `Channel ${n}${nameOf(n) ? ", " + nameOf(n) : ""}`;
     const d = snap.detail && snap.detail.n === n ? snap.detail : null;
     $("#d-sub").textContent = d && d.preamp.label ? "Input: " + d.preamp.label : "";
     if (!d) {
@@ -622,118 +757,6 @@
     canvas.addEventListener("pointercancel", stop);
   }
 
-  // ------------------------------------------------------------ the spectrum
-
-  const BINS = 100;
-  const smooth = new Array(BINS).fill(-128);
-  const peaks = new Array(BINS).fill(-128);
-  let receivedAt = 0;
-  const DB_TOP = 0, DB_BOTTOM = -90;
-  const SPEC_FREQS = [50, 100, 200, 500, 1000, 2000, 5000, 10000];
-
-  function drawSpectrum() {
-    const canvas = $("#spectrum");
-    if (!canvas.clientWidth) return;
-    const { ctx, w, h } = sizeCanvas(canvas);
-    ctx.clearRect(0, 0, w, h);
-    const left = 40, bottom = 24, top = 8, right = 8;
-    const pw = w - left - right, ph = h - top - bottom;
-    const y = (db) => top + (1 - clamp((db - DB_BOTTOM) / (DB_TOP - DB_BOTTOM), 0, 1)) * ph;
-    const f2x = (f) => left + (Math.log(f / 20) / Math.log(18660 / 20)) * pw;
-    ctx.font = "12px system-ui, sans-serif";
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = colour("--grid");
-    ctx.fillStyle = colour("--dim");
-    for (let db = 0; db >= DB_BOTTOM; db -= 20) {
-      const gyv = Math.round(y(db)) + 0.5;
-      ctx.beginPath(); ctx.moveTo(left, gyv); ctx.lineTo(w - right, gyv); ctx.stroke();
-      ctx.textAlign = "right";
-      ctx.fillText(db === 0 ? "0" : MINUS + Math.abs(db), left - 6, gyv + 4);
-    }
-    ctx.textAlign = "center";
-    for (const f of SPEC_FREQS) {
-      const x = Math.round(f2x(f)) + 0.5;
-      ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + ph); ctx.stroke();
-      ctx.fillText(f >= 1000 ? f / 1000 + "k" : String(f), x, h - 7);
-    }
-    ctx.textAlign = "start";
-
-    const data = live && live.rta;
-    $("#spec-wait").hidden = Boolean(data);
-    if (!data) return;
-    const barW = pw / BINS;
-    for (let i = 0; i < BINS; i++) {
-      const v = clamp(data[i] == null ? DB_BOTTOM : data[i], -128, 0);
-      smooth[i] = v > smooth[i] ? smooth[i] + (v - smooth[i]) * 0.6 : smooth[i] + (v - smooth[i]) * 0.25;
-      peaks[i] = Math.max(smooth[i], peaks[i] - 0.4);
-    }
-    ctx.fillStyle = colour("--trace");
-    for (let i = 0; i < BINS; i++) {
-      const yy = y(smooth[i]);
-      ctx.fillRect(left + i * barW + 0.5, yy, Math.max(1, barW - 1.5), top + ph - yy);
-    }
-    ctx.fillStyle = colour("--text");
-    for (let i = 0; i < BINS; i++) {
-      ctx.fillRect(left + i * barW + 0.5, y(peaks[i]) - 2, Math.max(1, barW - 1.5), 2);
-    }
-  }
-
-  const SOURCE_NUMBER = (spec) => {
-    const fixed = { monitor: 1, main: 72, mono: 73 };
-    if (spec in fixed) return fixed[spec];
-    const [kind, num] = spec.split(":");
-    return { ch: 1, bus: 49, mtx: 65 }[kind] + Number(num);
-  };
-  const sourceSpec = (number) => {
-    if (number === 1) return "monitor";
-    if (number === 72) return "main";
-    if (number === 73) return "mono";
-    if (number >= 2 && number <= 33) return "ch:" + (number - 1);
-    if (number >= 50 && number <= 65) return "bus:" + (number - 49);
-    if (number >= 66 && number <= 71) return "mtx:" + (number - 65);
-    return null;
-  };
-
-  function buildSourceSelect() {
-    const select = $("#rta-source");
-    const group = (label, options) => el("optgroup", { label }, ...options.map(([value, text]) => el("option", { value, text })));
-    select.replaceChildren(
-      group("Mixes", [["main", "Main L/R"], ["mono", "Mono"], ["monitor", "Monitor"]]),
-      group("Channels", Array.from({ length: 32 }, (_, i) => [`ch:${i + 1}`, `Channel ${i + 1}`])),
-      group("Buses", Array.from({ length: 16 }, (_, i) => [`bus:${i + 1}`, `Bus ${i + 1}`])),
-      group("Matrices", Array.from({ length: 6 }, (_, i) => [`mtx:${i + 1}`, `Matrix ${i + 1}`])));
-    select.addEventListener("change", () => setSpectrum(select.value));
-    $("#rta-pos").addEventListener("click", (event) => {
-      const button = event.target.closest("button[data-post]");
-      if (!button) return;
-      const post = button.dataset.post === "true";
-      setLocal("rta:pos", post);
-      updateSpectrumControls();
-      send("rta_pos", { post });
-    });
-  }
-  function setSpectrum(spec) {
-    setLocal("rta:source", SOURCE_NUMBER(spec));
-    updateSpectrumControls();
-    send("rta_source", { source: spec });
-  }
-  function updateSpectrumControls() {
-    if (!snap) return;
-    const select = $("#rta-source");
-    const number = shown("rta:source", snap.rta.source);
-    const spec = number == null ? null : sourceSpec(number);
-    if (spec && document.activeElement !== select) select.value = spec;
-    const names = snap.channels.map((c) => c.name.trim());
-    if (document.activeElement !== select) {
-      select.querySelectorAll('option[value^="ch:"]').forEach((option, i) => {
-        option.textContent = `Channel ${i + 1}` + (names[i] ? `, ${names[i]}` : "");
-      });
-    }
-    const post = shown("rta:pos", snap.rta.post_eq);
-    $("#rta-pos").querySelectorAll("button").forEach((button) =>
-      button.setAttribute("aria-checked", String(post != null && (button.dataset.post === "true") === Boolean(post))));
-  }
-
   // ------------------------------------------------------------ messages
 
   function updateNotice() {
@@ -751,18 +774,11 @@
     note.hidden = !text;
     if (note.textContent !== text) note.textContent = text;   // so it is read out only once
     note.classList.toggle("bad", bad);
-    const waiting = $("#spec-wait");
-    if (!(live && live.rta)) {
-      const long = now() - viewStarted > 10000;
-      waiting.textContent = long ? "Still waiting for the spectrum. If it does not appear, the console may need its RTA screen turned on."
-        : "Waiting for the spectrum from the console.";
-    }
   }
 
   // ------------------------------------------------------------ loading
 
   let epoch = 0;
-  let viewStarted = 0;
   let loading = false;
   // ------------------------------------------------------------ changes the board didn't take
 
@@ -770,14 +786,17 @@
 
   // The key this page holds its own value under, for a console address.
   function holdKey(address) {
+    const solo = address.match(/^\/-stat\/solosw\/(\d\d)$/);
+    if (solo) return (solo[1] > 48 ? "bus" + (solo[1] - 48) : Number(solo[1])) + ":solo";
+    const bus = address.match(/^\/bus\/(\d\d)\/(.+)$/);
+    if (bus) return "bus" + Number(bus[1]) + ":" + paramOf(bus[2]);
     const match = address.match(/^\/(ch\/(\d\d)|main\/st|mtx\/\d\d)\/(.+)$/);
     if (!match) return null;
     const who = match[2] ? String(Number(match[2])) : match[1] === "main/st" ? "main" : "stream";
-    const tail = match[3];
-    const param = tail === "mix/fader" ? "fader" : tail === "mix/on" ? "mute" : tail === "mix/pan" ? "pan"
-      : tail.replace(/^eq\/(\d)\//, "eq$1_").replace("/", "_");
-    return who + ":" + param;
+    return who + ":" + paramOf(match[3]);
   }
+  const paramOf = (tail) => (tail === "mix/fader" ? "fader" : tail === "mix/on" ? "mute" : tail === "mix/pan" ? "pan"
+    : tail.replace(/^eq\/(\d)\//, "eq$1_").replace("/", "_"));
 
   function showRefused() {
     const entries = snap.refused || [];
@@ -794,13 +813,13 @@
     if (loading || document.hidden) return;
     loading = true;
     try {
-      const response = await fetch("/api/channels?n=" + selected, { cache: "no-store" });
+      const query = selected && selected.kind === "channel" ? "?n=" + selected.n : "";
+      const response = await fetch("/api/channels" + query, { cache: "no-store" });
       snap = await response.json();
       ceilingDb = snap.fader_ceiling_db || 5;
       showRefused();   // before the updates, so they show the board's real value
       updateStrips();
-      updateDetail();
-      updateSpectrumControls();
+      updatePanel();
       updateNotice();
     } catch (e) { /* app.js shows the lost-contact banner */ }
     loading = false;
@@ -816,17 +835,13 @@
 
   function startPolling() {
     const mine = ++epoch;
-    viewStarted = now();
     (async () => { while (epoch === mine) { await loadChannels(); await sleep(500); } })();
     (async () => { while (epoch === mine) { if (!document.hidden) await loadLive(); await sleep(100); } })();
-    const frame = () => {
-      if (epoch !== mine) return;
-      if (!document.hidden) drawSpectrum();
-      requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
   }
-  const stopPolling = () => { epoch++; };
+  const stopPolling = () => {
+    epoch++;
+    strips.forEach(disarm);
+  };
 
   // ------------------------------------------------------------ switching pages
 
@@ -838,14 +853,20 @@
     $("#tab-mixer").setAttribute("aria-selected", String(mixer));
     try { history.replaceState(null, "", mixer ? "#mixer" : location.pathname); } catch (e) { /* ignore */ }
     if (mixer) startPolling(); else stopPolling();
+    if (mixer) drawEq();   // the graph could not be sized while the page was hidden
   }
   for (const tab of document.querySelectorAll(".tabs button")) tab.addEventListener("click", () => show(tab.dataset.view));
   window.addEventListener("hashchange", () => show(location.hash === "#mixer" ? "mixer" : "dash"));
   window.addEventListener("resize", () => { drawEq(); });
   window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", drawEq);
 
-  buildBoard();
-  buildSourceSelect();
-  buildDetail();
+  $("#mx-prev").addEventListener("click", () => stepLayer(-1));
+  $("#mx-next").addEventListener("click", () => stepLayer(1));
+  $("#mx-clear-solo").addEventListener("click", clearSolo);
+  narrow.addEventListener("change", () => { buildLayerButtons(); buildLayer(); });
+  buildMasters();
+  buildLayerButtons();
+  buildLayer();
+  buildPanel();
   if (location.hash === "#mixer") show("mixer");
 })();

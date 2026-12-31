@@ -451,6 +451,7 @@ class ChannelBank:
             "receiving": feed is not None and feed.receiving,
             "inputs": [level(inputs, xm.INPUT_FIRST + i) for i in range(32)],
             "reduction": [reduction(inputs, xm.DYN_GR_FIRST + i) for i in range(32)],
+            "buses": [level(mixes, xm.BUS_FIRST + i) for i in range(16)],
             "main": [level(mixes, xm.MAIN_L), level(mixes, xm.MAIN_R)],
             "stream": level(mixes, xm.MATRIX_FIRST + matrix - 1),
             "rta": None if rta is None else [round(v, 1) for v in rta],

@@ -292,6 +292,9 @@ def test_live_meters_and_spectrum_arrive_in_the_right_units(make_rig):
     assert len(live["inputs"]) == 32 and len(live["rta"]) == 100
     assert -60 < live["inputs"][0] < 0  # a named channel has a believable level in dBFS
     assert live["inputs"][25] == -90.0  # an unused channel is silent
+    assert len(live["buses"]) == 16
+    assert -60 < live["buses"][1] < 6  # DRUMS has channels sent to it
+    assert live["buses"][5] == -90.0  # nothing is sent to bus 6
     assert live["main"][0] is not None and live["stream"] is not None
     assert all(-128 <= v <= 0 for v in live["rta"])
 
