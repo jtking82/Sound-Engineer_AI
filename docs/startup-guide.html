@@ -66,6 +66,13 @@ git pull</pre>
 <p>This starts a practice version with a pretend X32 and room, so it changes nothing real. Open the address it shows on the iPad and try the buttons, including the <b>Mixer</b> tab. Press Ctrl + C to stop.</p>
 <h3>8. Once only, with the board on: confirm the channel list</h3>
 <p>Do this the first time the app runs with the real board, not every Sunday. On the Dashboard, <b>Channel setup</b> opens by itself (or tap <b>Set up channels</b>). Check the instrument guessed for each channel, correct any that are wrong, choose <b>Leave alone</b> for anything the app should not touch, and tap <b>Confirm</b>. Channel EQ help does nothing until the list is confirmed; if you tap <b>Not now</b>, confirm it later. Channels from the playback computer are always left alone. If a channel is renamed on the board, confirm it again.</p>
+<h3>9. Optional, once: send session logs</h3>
+<p>The app records each session (the sound, the suggestions and the changes) on the booth computer. It can send that record to a private place online, so the app can be improved from real services. To set it up, you need the owner of the <code>jtking82</code> GitHub account:</p>
+<ol>
+<li>On github.com open <b>Settings</b>, <b>Developer settings</b>, <b>Personal access tokens</b>, <b>Fine-grained tokens</b>, <b>Generate new token</b>.</li>
+<li>Under Repository access choose <b>Only select repositories</b> and pick <code>jtking82/sound-assistant-logs</code>.</li>
+<li>Under Permissions set <b>Contents</b> to <b>Read and write</b>, then generate and copy the token.</li>
+<li>Run <code>./setup.sh</code>, answer <code>y</code> to <i>Send session logs</i>, and paste the token. Nothing shows as you paste it.</li></ol>
 <h3>On a Mac</h3>
 <table><tr><th>Step</th><th>What is different</th></tr>
 <tr><td>2</td><td>Open Terminal from Applications, Utilities.</td></tr>
@@ -105,6 +112,7 @@ git pull</pre>
 <h2>Part C. Shutting down (reverse order)</h2>
 <p><b>1. iPad:</b> tap Hands off. <b>2. Booth computer:</b> click in the Terminal window and press Ctrl + C, then close it. <b>3. X32:</b> turn the board off as you normally would.</p>
 <p>After a service, the file <code>logs/changes.jsonl</code> in the project folder lists everything the app did, with times.</p>
+<p>After you press Ctrl + C, wait a few seconds for one line about the session log before closing the window. <i>Uploaded the session log</i> means it was sent. If it could not be sent, you don't need to do anything: it goes the next time the app closes.</p>
 
 <h2>Part D. Getting a new version</h2>
 <p>While the app is stopped, on the booth computer:</p>
@@ -125,6 +133,9 @@ git pull
 <tr><td>Microphone overloaded</td><td>The room mic is too loud for the computer. Turn down its input level in the computer's Sound settings (not on the X32).</td></tr>
 <tr><td>The Mixer says it is waiting for the spectrum</td><td>Some consoles only send the spectrum while their RTA screen is turned on. Turn it on at the board, and tell whoever looks after the app if it still does not appear.</td></tr>
 <tr><td><i>Enter the PIN to do that</i></td><td>Ask whoever ran the setup for the PIN. To change it, run <code>./setup.sh</code>.</td></tr>
+<tr><td><i>Couldn't upload the session log ... it will be sent next time</i></td><td>Usually no internet. Nothing is lost.</td></tr>
+<tr><td><i>The logs key was refused</i></td><td>The key is wrong or has expired. Run <code>./setup.sh</code> and enter a new one (Part A, step 9).</td></tr>
+<tr><td><i>Session logs are kept on this computer</i></td><td>No key is set up. That is fine; to send them, do Part A, step 9.</td></tr>
 <tr><td>Anything else</td><td>Tap Hands off and mix as normal. The board and X32-Mix always work without the app.</td></tr></table>
 <div class="keep"><h2>Part F. Site visit checklist</h2>
 <p>For whoever looks after the app. Do this once on the real board, with the new microphone, outside a service.</p>

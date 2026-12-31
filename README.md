@@ -61,6 +61,24 @@ All of these can also be changed in Settings on the page. On Linux the microphon
 
 Everything the app does is also written, one line per event, to `logs/changes.jsonl` while it runs.
 
+### Session logs
+
+Each time the app runs it also records the session (what the room sounded like, what was suggested and what changed) to a file in `logs/sessions/`. So the app can be improved from real services, `./start.sh` can send that file to the private `jtking82/sound-assistant-logs` repository when the app closes. `./start.sh demo` sends nothing.
+
+**One-time key setup.** Run `./setup.sh` and answer `y` to "Send session logs to the private logs repository?". Make the key at github.com: Settings, Developer settings, Personal access tokens, Fine-grained tokens, Generate new token. For Repository access choose "Only select repositories" and `jtking82/sound-assistant-logs`; under Permissions set Contents to "Read and write". Paste the token when asked (typing is hidden). It is saved in `.env` on the booth computer only.
+
+Stop the app with Ctrl+C and one line says what happened:
+
+| Message | Meaning |
+| --- | --- |
+| Uploaded the session log. | Done. |
+| No new session log to upload. | Nothing was waiting. |
+| Couldn't upload the session log (...); it will be sent next time. | No internet, a slow connection or a GitHub problem. The file is kept. |
+| The logs key was refused. Run ./setup.sh to enter a new one. | The token is wrong or has expired. The file is kept. |
+| Session logs are kept on this computer. ... | No key is set up. |
+
+Files that have been sent are deleted from the booth computer after 60 days. Files that haven't been sent are never deleted.
+
 ## Channel EQ
 
 The assistant can also help with the EQ on each instrument and vocal channel.
