@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from ai.advisor import TARGET_DB, Advisor
 from audio.bands import BAND_CENTERS, BandAnalyzer, LevelFrame
@@ -157,14 +158,14 @@ def test_lasting_mud_is_still_suggested():            # Review Focus 4
     adv = Advisor()
     first = next((t for t, out in feed(adv, 0.0, 60.0, extra={250: 10.0})
                   if "eq:250:cut" in ids(out)), None)
-    assert first is not None and first >= 20.0
+    assert first is not None and first >= 30.0
 
 
 def test_simulated_muddy_room_is_suggested_within_a_minute():
     adv = Advisor()
     first = next((t for t, frame in frames_for("muddy", seconds=60)
                   if "eq:250:cut" in ids(adv.update(frame, t))), None)
-    assert first is not None and first >= 20.0
+    assert first is not None and first >= 30.0
 
 
 def test_listening_until_a_full_window_after_silence():   # Review Focus 3
@@ -181,3 +182,24 @@ def test_listening_until_a_full_window_after_silence():   # Review Focus 3
 
 def test_default_target_is_the_live_mix_curve():
     assert Advisor().target_db == [3.0, 3.0, 2.0, 1.0, 0.0, -2.0, -4.5, -8.0]
+
+
+@pytest.mark.parametrize("seconds, extra_db", [(0.1, 20.0), (3.0, 12.0)])
+def test_a_loud_start_after_silence_suggests_nothing(seconds, extra_db):
+    adv = Advisor()
+    list(feed(adv, 0.0, 40.0))
+    list(feed(adv, 40.0, 5.0, silent=True))
+    for start, length, extra in [(45.0, seconds, {125: extra_db}), (45.0 + seconds, 90.0, None)]:
+        for _, out in feed(adv, start, length, extra=extra):
+            assert out == []  # and so the headline stays "Listening" until settled
+            if adv.analysis.settled:
+                assert all(b.state != "high" for b in adv.analysis.bands)
+    assert adv.analysis.settled is True
+
+
+def test_no_tone_advice_before_settled():
+    adv = Advisor()
+    for _, out in feed(adv, 0.0, 60.0, extra={250: 10.0}):
+        if not adv.analysis.settled:
+            assert out == []
+    assert "eq:250:cut" in ids(out)
