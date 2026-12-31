@@ -341,6 +341,7 @@ class Engine:
 
     def _on_console_change(self, address: str, params: tuple) -> None:
         """Called when the console reports a value (including changes by other devices)."""
+        self.channels.on_console_value(address)
         # The console reports every change on every channel. Only the two mixes
         # this app manages matter here; riding channel faders is normal mixing.
         mix = next((t for t in (self.main, self.stream) if address.startswith(t.base + "/")), None)

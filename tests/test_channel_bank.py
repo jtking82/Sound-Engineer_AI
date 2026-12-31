@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from app.channel_bank import same_setting
 from app.engine import Engine
 from app.settings import Settings
 from audio.sources import SyntheticSource
@@ -23,9 +24,9 @@ def wait_for(condition, timeout=15.0, step=0.05):
 
 
 class Rig:
-    def __init__(self, routing=(0, 1, 2, 3), clock=None, **settings):
+    def __init__(self, routing=(0, 1, 2, 3), clock=None, ignore_writes=(), **settings):
         self.engine = None
-        self.sim = X32Simulator(routing=routing).start()
+        self.sim = X32Simulator(routing=routing, ignore_writes=ignore_writes).start()
         try:  # a rig that fails to start must not leave its threads running
             kwargs = {"clock": clock} if clock else {}
             self.engine = Engine(
@@ -371,3 +372,88 @@ def test_an_eq_change_here_holds_the_channel_and_its_partner_before_it_is_sent(m
     engine.client.set = watching_set
     assert rig.bank.set_param("channel", 7, "eq2_g", -3.0) == (True, "")
     assert held == [[True, True]]
+
+
+# ----------------------------------------------------------- checking changes
+
+
+def test_a_refused_eq_change_is_reported(make_rig):
+    rig = make_rig(ignore_writes=("/ch/05/eq",))
+    assert rig.bank.set_param("channel", 5, "eq2_g", -3) == (True, "")
+    assert wait_for(lambda: rig.bank.refused(), timeout=2.0)
+    [entry] = rig.bank.refused()
+    assert entry["address"] == "/ch/05/eq/2/g"
+    assert entry["label"] == "Ch 5 EQ band 2 gain"
+    assert entry["asked"] == "\u22123.0 dB" and entry["board"] == "0.0 dB"
+    assert rig.bank.snapshot()["refused"] == [entry]
+    text = ("The board didn't take a change to Ch 5 EQ band 2 gain "
+            "(asked \u22123.0 dB, board has 0.0 dB).")
+    assert wait_for(lambda: any(e["text"] == text and e["kind"] == "warning"
+                                for e in list(rig.engine._events)), timeout=2.0)
+    assert rig.bank.detail(5)["eq"]["bands"][1]["g"] == 0.0  # the board's real value
+
+
+def test_an_accepted_change_is_not_reported(make_rig):
+    rig = make_rig()
+    assert rig.bank.set_param("channel", 5, "eq2_g", -3) == (True, "")
+    time.sleep(1.5)
+    assert rig.bank.refused() == []
+
+
+def test_only_the_last_value_of_a_sweep_is_checked(make_rig):
+    rig = make_rig()
+    asked, real_get = [], rig.engine.client.get
+
+    def spy(address, timeout=1.0):
+        if address == "/ch/05/eq/2/g" and timeout == 0.6:  # the read-back
+            asked.append(time.monotonic())
+        return real_get(address, timeout)
+
+    rig.engine.client.get = spy
+    for i in range(20):
+        assert rig.bank.set_param("channel", 5, "eq2_g", -10 + i * 7 / 19)[0]
+        time.sleep(0.015)
+    last_write = time.monotonic()
+    time.sleep(1.5)
+    assert rig.bank.refused() == []
+    assert len(asked) == 1 and asked[0] > last_write
+
+
+def test_a_person_on_the_board_wins(make_rig):
+    rig = make_rig()
+    assert rig.bank.set_param("channel", 5, "fader", -10)[0]
+    assert wait_for(lambda: rig.writes("/ch/05/mix/fader"), timeout=2.0, step=0.01)
+    rig.sim.set_local("/ch/05/mix/fader", db_to_fader(0.0))
+    time.sleep(1.5)
+    assert rig.bank.refused() == []
+
+
+def test_no_answer_from_the_board_is_not_reported(make_rig):
+    rig = make_rig(ignore_writes=("/ch/05/eq",))
+    real_get = rig.engine.client.get
+    rig.engine.client.get = lambda a, timeout=1.0: None if a == "/ch/05/eq/2/g" else real_get(a, timeout)
+    assert rig.bank.set_param("channel", 5, "eq2_g", -3)[0]
+    time.sleep(1.0)
+    assert rig.bank.refused() == []
+
+
+def test_refused_mutes_and_main_faders_are_reported_and_old_ones_leave_the_snapshot(make_rig):
+    rig = make_rig(ignore_writes=("/ch/05/mix", "/main/st/mix"))
+    assert rig.bank.set_param("channel", 5, "mute", True)[0]
+    assert wait_for(lambda: len(rig.bank.refused()) == 1, timeout=2.0)
+    assert rig.bank.set_param("main", None, "fader", -10)[0]
+    assert wait_for(lambda: len(rig.bank.refused()) == 2, timeout=2.0)
+    main, mute = rig.bank.refused()  # newest first
+    assert (main["label"], main["asked"], main["board"]) == ("Main fader", "\u221210.0 dB", "0.0 dB")
+    assert (mute["label"], mute["asked"], mute["board"]) == ("Ch 5 mute", "muted", "not muted")
+    mute["time"] -= 61
+    assert rig.bank.snapshot()["refused"] == [main]
+
+
+def test_a_release_time_stored_as_the_boards_nearest_step_counts_as_taken():
+    address = "/ch/05/dyn/release"
+    sent = xc.encode("dyn_release", 137)[1]
+    assert same_setting(address, sent, round(sent * 100) / 100)
+    assert not same_setting(address, sent, sent + 0.02)
+    assert not same_setting("/ch/05/mix/fader", 0.5, 0.503)
+    assert not same_setting("/ch/05/dyn/ratio", 6, 5)

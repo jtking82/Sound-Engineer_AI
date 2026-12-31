@@ -9,6 +9,9 @@ checked here before anything is sent:
 * preamp gain has its own lock, small steps, a limit on how far it may move,
   and a read-back to confirm the console accepted it,
 * phantom power is deliberately not offered at all.
+
+A console can ignore a write without saying so, so each change from the Mixer
+page is read back shortly afterwards and a refused one is reported.
 """
 
 from __future__ import annotations
@@ -16,12 +19,13 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import deque
 from typing import TYPE_CHECKING, Optional
 
 from ai.safety import Origin
 from mixer import x32_channels as xc
 from mixer import x32_meters as xm
-from mixer.x32_values import eq_gain_to_db, fader_to_db
+from mixer.x32_values import eq_freq_to_hz, eq_gain_to_db, fader_to_db
 
 if TYPE_CHECKING:
     from app.engine import Engine
@@ -36,6 +40,22 @@ OVERVIEW_REFRESH_SECONDS = 30.0
 DETAIL_REFRESH_SECONDS = 20.0
 
 OVERVIEW_TAILS = ("config/name", "config/color", "config/source", "mix/fader", "mix/on", "mix/pan")
+CHECK_AFTER_SECONDS = 0.3  # after the last write to a control
+CHECK_TIMEOUT_SECONDS = 0.6
+CHECK_TOLERANCE = 0.002  # faders, gains and the other values the page sends on a console step
+# Half a console step, for the two the page can't put on one (101 positions each).
+CHECK_HALF_STEPS = {"/dyn/release": 0.005, "/mix/pan": 0.005}
+REFUSED_KEPT = 10
+REFUSED_SHOWN_SECONDS = 60.0
+
+CONTROL_NAMES = {
+    "fader": "fader", "mute": "mute", "pan": "pan", "eq_on": "EQ switch", "dyn_on": "compressor switch",
+    "dyn_thr": "compressor threshold", "dyn_ratio": "compressor ratio", "dyn_knee": "compressor knee",
+    "dyn_mgain": "compressor makeup gain", "dyn_attack": "compressor attack",
+    "dyn_release": "compressor release",
+}
+EQ_CONTROL_NAMES = {"f": "frequency", "g": "gain", "q": "width (Q)"}
+
 RTA_SOURCE = "/-prefs/rta/source"
 RTA_POSITION = "/-prefs/rta/pos"
 
@@ -80,6 +100,63 @@ def parse_rta_source(spec: str) -> int:
     raise xc.ParamError("That spectrum source does not exist.")
 
 
+def same_setting(address: str, sent, got) -> bool:
+    """Whether the console's value is what was sent, within the console's resolution."""
+    if isinstance(sent, int):
+        return got == sent
+    tolerance = xc.setting_tolerance(address)
+    if tolerance <= 1e-4:  # not frequency, Q or low cut
+        tolerance = next((t for tail, t in CHECK_HALF_STEPS.items() if address.endswith(tail)),
+                         CHECK_TOLERANCE)
+    try:
+        return abs(float(got) - sent) <= tolerance + 1e-6  # floats travel as 32 bits
+    except (TypeError, ValueError):
+        return False
+
+
+def control_name(param: str) -> str:
+    if param in CONTROL_NAMES:
+        return CONTROL_NAMES[param]
+    band, _, kind = param[2:].partition("_")  # eq2_g
+    return f"EQ band {band} {EQ_CONTROL_NAMES[kind]}"
+
+
+def _signed_text(value: float, unit: str) -> str:
+    value = round(value, 1) + 0.0  # no "-0.0"
+    return f"{value:.1f}{unit}".replace("-", "\u2212")
+
+
+def value_text(param: str, raw) -> str:
+    """A raw console value in plain words, for the refused-change message."""
+    if param == "mute":
+        return "not muted" if raw else "muted"
+    if param in ("eq_on", "dyn_on"):
+        return "on" if raw else "off"
+    if param == "fader":
+        db = fader_to_db(raw)
+        return "\u2212\u221e dB" if db <= -89.5 else _signed_text(db, " dB")
+    if param == "pan":
+        return _signed_text(xc.float_to_lin(raw, -100.0, 100.0), "")
+    if param.endswith("_f"):
+        return f"{eq_freq_to_hz(raw):.0f} Hz"
+    if param.endswith("_g"):
+        return _signed_text(eq_gain_to_db(raw), " dB")
+    if param.endswith("_q"):
+        return f"{xc.float_to_log(raw, 10.0, 0.3):.2f}"
+    if param == "dyn_ratio":
+        index = int(raw)
+        return f"{xc.RATIOS[index]:g} to 1" if 0 <= index < len(xc.RATIOS) else str(index)
+    if param == "dyn_thr":
+        return _signed_text(xc.float_to_lin(raw, -60.0, 0.0), " dB")
+    if param == "dyn_mgain":
+        return _signed_text(xc.float_to_lin(raw, 0.0, 24.0), " dB")
+    if param == "dyn_knee":
+        return f"{xc.float_to_lin(raw, 0.0, 5.0):.0f}"
+    if param == "dyn_attack":
+        return f"{xc.float_to_lin(raw, 0.0, 120.0):.0f} ms"
+    return f"{xc.float_to_log(raw, 5.0, 4000.0):.0f} ms"  # dyn_release
+
+
 class ChannelBank:
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
@@ -89,6 +166,11 @@ class ChannelBank:
         self._overview_at = 0.0
         self._gain_unlocked_until = 0.0
         self._gain_baseline: dict[int, float] = {}
+        # Read-back checks, one per address. Its own lock: it is taken from the console's
+        # receive thread and inside the engine lock, and nothing else is taken under it.
+        self._check_lock = threading.Lock()
+        self._checks: dict[str, dict] = {}
+        self._refused: deque = deque(maxlen=REFUSED_KEPT)
 
     # ------------------------------------------------------------------ plumbing
 
@@ -248,6 +330,7 @@ class ChannelBank:
                     "post_eq": None if position is None else bool(position)},
             "fader_ceiling_db": eng.guard.limits.fader_abs_max_db,
             "listening": eng.channel_help.listener.state(self._clock()),
+            "refused": [r for r in self.refused() if time.time() - r["time"] <= REFUSED_SHOWN_SECONDS],
         }
 
     def live(self) -> dict:
@@ -274,6 +357,60 @@ class ChannelBank:
             "rta": None if rta is None else [round(v, 1) for v in rta],
         }
 
+    # ------------------------------------------------------------------ checking writes
+
+    def refused(self) -> list[dict]:
+        """Recent changes the console did not take, newest first."""
+        with self._check_lock:
+            return list(self._refused)
+
+    def on_console_value(self, address: str) -> None:
+        """A value arrived from the console. Before the read-back has asked, it is newer
+        than our write (a person on the board), so that check is dropped."""
+        with self._check_lock:
+            check = self._checks.get(address)
+            if check is not None and not check["asking"]:
+                del self._checks[address]
+
+    def _write_checked(self, address: str, value, param: str, label: str) -> None:
+        """Send a value and read it back once the control has settled."""
+        client = self.client
+        check = {"client": client, "value": value, "param": param, "label": label, "asking": False}
+        with self._check_lock:
+            self._checks[address] = check  # replaces any earlier one: only the last value counts
+        client.set(address, value)
+        self.engine.spawn(self._check_write, address, check)
+
+    def _check_write(self, address: str, check: dict) -> None:
+        if self.engine._stop.wait(CHECK_AFTER_SECONDS):
+            return
+        with self._check_lock:
+            if self._checks.get(address) is not check or check["client"] is not self.client:
+                return
+            check["asking"] = True  # from here on, a value for this address is the answer
+        try:
+            reply = check["client"].get(address, timeout=CHECK_TIMEOUT_SECONDS)
+        except (OSError, RuntimeError):
+            reply = None
+        with self._check_lock:
+            if self._checks.get(address) is not check:  # written again while we were asking
+                return
+            del self._checks[address]
+        if not reply:
+            log.info("No answer when checking %s", address)
+            return
+        if same_setting(address, check["value"], reply[0]):
+            return
+        entry = {"address": address, "label": check["label"],
+                 "asked": value_text(check["param"], check["value"]),
+                 "board": value_text(check["param"], reply[0]), "time": time.time()}
+        with self._check_lock:
+            self._refused.appendleft(entry)
+        self.engine._event(
+            f"The board didn't take a change to {entry['label']} "
+            f"(asked {entry['asked']}, board has {entry['board']}).", "warning",
+        )
+
     # ------------------------------------------------------------------ writing
 
     def _refuse_reason(self) -> Optional[str]:
@@ -294,12 +431,13 @@ class ChannelBank:
                 return False, "That channel does not exist."
             if not xc.is_valid_param(param):
                 return False, "That control does not exist."
-            base, who = xc.ch(n), f"channel {n}"
+            base, who, short = xc.ch(n), f"channel {n}", f"Ch {n}"
         elif target in ("main", "stream"):
             if param not in xc.FADER_PARAMS:
                 return False, "That control does not exist."
             mix = eng.main if target == "main" else eng.stream
             base, who = mix.base, ("the main mix" if target == "main" else "the stream mix")
+            short = "Main" if target == "main" else "Stream"
         else:
             return False, "That mix does not exist."
 
@@ -308,19 +446,20 @@ class ChannelBank:
         except xc.ParamError as error:
             return False, str(error)
         address = base + tail
+        label = f"{short} {control_name(param)}"
         if target == "channel" and (param == "eq_on" or param.startswith("eq")):
             # A person's EQ change here is a hand change, like one on the board. The
             # channel (and its partner) is held first, so Auto can't move it meanwhile.
             now = self._clock()
             with eng._lock:
                 eng.channel_help.hand_change(n, now)
-                self.client.set(address, osc_value)
+                self._write_checked(address, osc_value, param, label)
                 if tail.endswith("/g"):
                     eng.guard.manual_override(address, eq_gain_to_db(osc_value), osc_value, now)
                 else:
                     eng.guard.manual_setting(address, osc_value, now)
         else:
-            self.client.set(address, osc_value)
+            self._write_checked(address, osc_value, param, label)
 
         if target in ("main", "stream") and param == "fader":
             now = self._clock()

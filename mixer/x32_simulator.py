@@ -139,6 +139,7 @@ class X32Simulator:
         routing: tuple[int, int, int, int] = (0, 1, 2, 3),
         meter_forms: tuple[str, ...] = ("s", "si", "siii"),
         stepped: bool = False,
+        ignore_writes: tuple[str, ...] = (),
     ) -> None:
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind((host, port))
@@ -151,6 +152,8 @@ class X32Simulator:
             self.state = {a: console_step(a, v) for a, v in self.state.items()}
         self.received: list[tuple[str, tuple]] = []  # log of writes, for tests
         self.meter_requests: list[tuple] = []  # log of /meters requests, for tests
+        # Writes to addresses starting with any of these are dropped, like a board refusing them.
+        self.ignore_writes = tuple(ignore_writes)
         self.meter_forms = meter_forms  # which /meters argument layouts this "console" accepts
         self.channel_tone: dict[int, dict[int, float]] = {}  # channel -> {octave centre Hz: dB}
         self._subscribers: dict[tuple, float] = {}
@@ -216,6 +219,8 @@ class X32Simulator:
                             sub[0] = time.monotonic() + METER_SECONDS
             return
         if params:
+            if address.startswith(self.ignore_writes):
+                return
             if self.stepped:
                 params = (console_step(address, params[0]),) + tuple(params[1:])
             with self._lock:

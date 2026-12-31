@@ -764,6 +764,32 @@
   let epoch = 0;
   let viewStarted = 0;
   let loading = false;
+  // ------------------------------------------------------------ changes the board didn't take
+
+  let seenRefused = null;   // null until the first answer, so old ones aren't announced
+
+  // The key this page holds its own value under, for a console address.
+  function holdKey(address) {
+    const match = address.match(/^\/(ch\/(\d\d)|main\/st|mtx\/\d\d)\/(.+)$/);
+    if (!match) return null;
+    const who = match[2] ? String(Number(match[2])) : match[1] === "main/st" ? "main" : "stream";
+    const tail = match[3];
+    const param = tail === "mix/fader" ? "fader" : tail === "mix/on" ? "mute" : tail === "mix/pan" ? "pan"
+      : tail.replace(/^eq\/(\d)\//, "eq$1_").replace("/", "_");
+    return who + ":" + param;
+  }
+
+  function showRefused() {
+    const entries = snap.refused || [];
+    const id = (r) => r.address + "@" + r.time;
+    const fresh = seenRefused ? entries.filter((r) => !seenRefused.has(id(r))) : [];
+    seenRefused = new Set([...(seenRefused || []), ...entries.map(id)]);
+    if (!fresh.length) return;
+    for (const r of fresh) local.delete(holdKey(r.address));
+    toast("The board didn\u2019t take that change. " + fresh.map((r) =>
+      `${r.label}: asked ${r.asked}, the board has ${r.board}.`).join(" "));
+  }
+
   async function loadChannels() {
     if (loading || document.hidden) return;
     loading = true;
@@ -771,6 +797,7 @@
       const response = await fetch("/api/channels?n=" + selected, { cache: "no-store" });
       snap = await response.json();
       ceilingDb = snap.fader_ceiling_db || 5;
+      showRefused();   // before the updates, so they show the board's real value
       updateStrips();
       updateDetail();
       updateSpectrumControls();
