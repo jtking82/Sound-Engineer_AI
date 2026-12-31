@@ -419,23 +419,30 @@
     const out = el("output", { text: "\u2013" });
     const input = el("input", { type: "range", min: "0", max: "1000", step: "10", "aria-label": label });
     let busy = false, moved = false;
+    let held = null;   // the control being dragged, pinned so choosing another band meanwhile can't redirect it
+    const target = () => held || name();
     const self = { input, out, name, toValue, toPos, text, row: null };
     input.addEventListener("input", () => {
       const v = toValue(Number(input.value));
       out.textContent = text(v);
       moved = true;
-      writeStrip(kind, n, name(), v);
+      writeStrip(kind, n, target(), v);
       if (self.onInput) self.onInput(v);
     });
-    input.addEventListener("pointerdown", () => { busy = true; moved = false; });
+    input.addEventListener("pointerdown", () => { busy = true; moved = false; held = name(); });
+    input.addEventListener("keydown", () => { held = null; });
     const release = () => {
       if (!busy) return;
       busy = false;
-      if (moved) writeStrip(kind, n, name(), toValue(Number(input.value)), true);   // a touch alone changes nothing
+      if (moved) writeStrip(kind, n, held, toValue(Number(input.value)), true);   // a touch alone changes nothing
     };
     input.addEventListener("pointerup", release);
     input.addEventListener("pointercancel", release);
-    input.addEventListener("change", () => { if (!busy) writeStrip(kind, n, name(), toValue(Number(input.value)), true); });
+    input.addEventListener("change", () => {   // can follow pointerup, so it keeps the pinned control
+      if (busy) return;
+      writeStrip(kind, n, target(), toValue(Number(input.value)), true);
+      held = null;
+    });
     self.set = (value) => {
       if (value == null || busy) return;
       const v = shown(`${holdName(kind, n)}:${name()}`, value);
